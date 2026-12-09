@@ -23,6 +23,22 @@ Doppelklick auf `Podcast-Terminal starten.command`. Die App öffnet sich im Brow
     Vorlagenstimmen aus `voices/`. Die Vorlagen wurden einmal mit Qwen3-TTS VoiceDesign als deutsche Stimmen entworfen.
     Für die Stimmen verlässt dann nichts den Rechner (das Skript schreibt weiterhin Claude); die Rechenzeit liegt auf dem M1 bei etwa dem 6-Fachen der Audiodauer (zwei Stimmproben, 09.12.2026).
 
+## Als Mac-App
+
+`macos/app_bauen.sh` baut die App „Podcast-Terminal" und legt sie nach `/Applications`. Sie hat ein eigenes Fenster,
+ein Menü und ein Dock-Symbol; Terminal und Browser braucht es dann nicht mehr.
+
+- Die App ist eine schlanke Hülle (Swift, rund 200 KB). Programm, Python-Umgebung und Sendungen bleiben in diesem
+  Projektordner. Wird der Ordner verschoben, das Skript noch einmal ausführen.
+- Beim Start fährt sie den Server hoch, beim Beenden wieder herunter. Stürzt die App ab, beendet sich der Server selbst.
+  Läuft schon ein Server (etwa über `Podcast-Terminal starten.command`), nutzt sie diesen und lässt ihn beim Beenden laufen.
+- Wird gerade eine Sendung gerechnet, fragt die App vor dem Beenden nach.
+- Gespeicherte Sendungen spielen ohne Netz: Audiodateien, Oberfläche und Schriften liegen lokal. Netz braucht nur das
+  Erstellen (Claude, Cloud-Stimmen, YouTube-Transkripte).
+- Selbsttest in der fertigen App, lädt die Oberfläche und bedient den Player stumm:
+  `/Applications/Podcast-Terminal.app/Contents/MacOS/Podcast-Terminal --selbsttest <Ordner> --folge <ID>`
+- Server-Protokoll: `~/Library/Logs/Podcast-Terminal/server.log`
+
 ## Ablauf einer Sendung
 
 1. **Kontext**: txt, md, pdf oder YouTube-Link (Transkript). Liegt danach als JSON in `library/contexts/`.
@@ -46,6 +62,7 @@ podcreator/        Python-Paket (Server, Pipeline)
   render.py        Vertonen und Schneiden
 voices/            Vorlagenstimmen für die lokale Sprachausgabe (wav plus Wortlaut als txt)
 web/               Oberfläche (HTML, CSS, JS ohne Build-Schritt)
+macos/             Mac-App: Swift-Quelltext, Symbol, Bauskript
 library/           Daten, nicht im Git
   contexts/        geladene Kontexte
   podcasts/<id>/   episode.json, skript.md, <titel>.mp3

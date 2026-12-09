@@ -1,14 +1,17 @@
-"""Start: python -m podcreator [--port 8791] [--no-browser]
+"""Start: python -m podcreator [--port 8791] [--no-browser] [--mit-app]
 
 Ist der Port belegt, nimmt die App den nächsten freien. Läuft sie schon, öffnet ein zweiter Start nur das Fenster.
+Mit --mit-app gehört der Server zum Fenster der Mac-App und endet, sobald sie nicht mehr läuft.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import signal
 import socket
 import threading
+import time
 import urllib.request
 import webbrowser
 
@@ -42,10 +45,25 @@ def _free_port(start: int) -> int:
     raise SystemExit(f"Zwischen {start} und {start + 39} ist kein Port frei.")
 
 
+def _ende_mit_elternprozess() -> None:
+    """Die Mac-App startet den Server als Kindprozess. Endet sie, auch durch Absturz, soll kein Server übrig bleiben."""
+    eltern = os.getppid()
+
+    def wache() -> None:
+        while True:
+            time.sleep(2)
+            if os.getppid() != eltern:
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
+
+    threading.Thread(target=wache, daemon=True).start()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="AI Podcast Creator")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--mit-app", action="store_true", help="Server gehört zum Fenster der Mac-App und endet mit ihr")
     args = ap.parse_args()
     config.ensure_dirs()
 
@@ -62,6 +80,8 @@ def main() -> None:
     print(f"AI Podcast Creator {__version__} läuft unter {url}\nDaten: {config.DATA_DIR}\nBeenden mit Ctrl+C.")
     if not args.no_browser:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    if args.mit_app:
+        _ende_mit_elternprozess()
     uvicorn.run("podcreator.server:app", host="127.0.0.1", port=port, log_level="warning")
 
 

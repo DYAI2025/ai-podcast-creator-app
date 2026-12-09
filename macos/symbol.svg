@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Eigenes Symbol: zwei Stimmen als Pegelbalken auf einem Bernstein-Terminal. Keine fremden Vorlagen. -->
+  <defs>
+    <radialGradient id="grund" cx="50%" cy="38%" r="75%">
+      <stop offset="0" stop-color="#2a1e0a"/>
+      <stop offset="0.6" stop-color="#140e05"/>
+      <stop offset="1" stop-color="#0a0703"/>
+    </radialGradient>
+    <linearGradient id="hell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ffab1a"/>
+    </linearGradient>
+    <linearGradient id="matt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c98a1c"/>
+      <stop offset="1" stop-color="#8f5e0c"/>
+    </linearGradient>
+    <filter id="schein" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="form"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#grund)"/>
+  <g clip-path="url(#form)" opacity="0.16">
+    <g stroke="#ffb52e" stroke-width="2">
+      <path d="M100 180H924M100 220H924M100 260H924M100 300H924M100 340H924M100 380H924M100 420H924M100 460H924M100 500H924M100 540H924M100 580H924M100 620H924M100 660H924M100 700H924M100 740H924M100 780H924M100 820H924M100 860H924M100 140H924M100 900H924"/>
+    </g>
+  </g>
+  <rect x="116" y="116" width="792" height="792" rx="172" fill="none" stroke="#6b4a10" stroke-width="6"/>
+  <!-- Stimme eins (hell) und Stimme zwei (matt) wechseln sich ab: ein Gespräch als Pegel -->
+  <g filter="url(#schein)">
+    <g fill="url(#hell)">
+      <rect x="232" y="452" width="52" height="150" rx="26"/>
+      <rect x="312" y="372" width="52" height="310" rx="26"/>
+      <rect x="392" y="292" width="52" height="470" rx="26"/>
+      <rect x="472" y="412" width="52" height="230" rx="26"/>
+    </g>
+    <g fill="url(#matt)">
+      <rect x="552" y="342" width="52" height="370" rx="26"/>
+      <rect x="632" y="262" width="52" height="530" rx="26"/>
+      <rect x="712" y="402" width="52" height="250" rx="26"/>
+    </g>
+  </g>
+</svg>

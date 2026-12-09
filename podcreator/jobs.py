@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import os
 import shutil
 import subprocess
 import sys
@@ -160,7 +161,8 @@ def _run(job: Job) -> None:
     # Lange Aufträge sollen nicht am Leerlauf-Ruhezustand scheitern (nur macOS; ein erzwungener Ruhezustand pausiert den Auftrag nur).
     awake = None
     if sys.platform == "darwin" and shutil.which("caffeinate"):
-        awake = subprocess.Popen(["caffeinate", "-i"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # -w: endet von selbst, falls der Server mitten im Auftrag beendet wird
+        awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         _run_job(job)
     finally:
