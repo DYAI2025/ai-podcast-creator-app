@@ -30,7 +30,7 @@ class Worker:
         config.ensure_dirs()
         self._errlog = open(config.DATA_DIR / "tts_worker.log", "w", encoding="utf-8")
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "podcreator.tts_worker", "--engine", self.engine, "--model", self.model],
+            [sys.executable, "-m", "podcreator.tts_worker", "--engine", self.engine, "--model", self.model, "--voices", str(config.VOICES_DIR)],
             cwd=str(config.APP_DIR),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -120,7 +120,15 @@ def _reaper() -> None:
 def get_worker(settings: dict) -> Worker:
     """Gibt den laufenden Prozess zurück oder startet einen neuen (Modell laden dauert auf dem M1 rund 1 bis 2 Minuten)."""
     global _worker, _reaper_started
-    engine, model = settings.get("tts_engine", "mlx_custom"), settings.get("tts_model", "")
+    engine = settings.get("tts_engine", "mlx_clone")
+    model = settings.get("tts_model_clone" if engine == "mlx_clone" else "tts_model", "")
+    if engine == "dashscope":
+        from . import cloud_tts
+
+        try:
+            return cloud_tts.CloudWorker(settings)
+        except cloud_tts.CloudError as exc:
+            raise TTSError(str(exc)) from exc
     with _lock:
         if _worker and _worker.alive() and (_worker.engine, _worker.model) == (engine, model):
             _worker.last_used = time.time()

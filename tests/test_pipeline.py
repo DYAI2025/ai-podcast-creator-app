@@ -72,7 +72,7 @@ def test_json_aus_antwort_mit_drumherum():
 
 def test_durchlauf_ueber_die_api(monkeypatch):
     monkeypatch.setattr(llm, "complete", fake_complete)
-    config.save_settings({"tts_engine": "mock"})
+    config.save_settings({"tts_engine": "mock", "hosts": {"JONAS": {"cloud_voice": "xunanchuan"}}})
     c = TestClient(app, base_url="http://127.0.0.1:8765")
 
     r = c.post("/api/contexts/files", files=[("files", ("bodensee.txt", SOURCE.encode(), "text/plain")), ("files", ("bild.png", b"x", "image/png"))])
@@ -117,3 +117,71 @@ def test_fremde_herkunft_wird_abgewiesen():
     c = TestClient(app, base_url="http://127.0.0.1:8765")
     assert c.get("/api/status", headers={"host": "evil.example"}).status_code == 403
     assert c.post("/api/contexts/text", json={"text": "x" * 50}, headers={"origin": "https://evil.example"}).status_code == 403
+
+
+def test_jeder_startaufruf_der_oberflaeche_hat_eine_route():
+    """Die Oberfläche lädt beim Start feste Adressen. Fehlt eine davon im Server, bleibt ein Teil der Seite leer."""
+    import re
+
+    js = (config.WEB_DIR / "app.js").read_text("utf-8")
+    paths = sorted(set(re.findall(r"api\('(/api/[a-z/]+)'\)", js)))
+    assert {"/api/status", "/api/formats", "/api/settings", "/api/voices"} <= set(paths)
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    assert {p: c.get(p).status_code for p in paths} == {p: 200 for p in paths}
+    assert [f["id"] for f in c.get("/api/formats").json()] == ["kritisch", "ausfuehrlich", "kontrovers"]
+    v = c.get("/api/voices").json()
+    assert ["longanlingxin", "Long An Lingxin, mehrsprachig"] in v["f"] and ["xunanchuan", "Xu Nanchuan, mehrsprachig"] in v["m"]
+
+
+def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
+    """Die Alibaba-Cloud ist hier durch eine Attrappe ersetzt: geprüft wird, was die App sendet und wie sie die Antwort verarbeitet."""
+    import io
+    import wave
+
+    from podcreator import cloud_tts
+
+    sent = []
+
+    def wav_bytes(seconds):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            w.writeframes((b"\x00\x10" * int(24000 * seconds)))
+        raw = bytearray(buf.getvalue())
+        raw[40:44] = (0x7FFFFFFF).to_bytes(4, "little")  # wie bei Alibaba: Platzhalter-Länge im Kopf
+        return bytes(raw)
+
+    def fake_post(url, body, key):
+        sent.append((url, body, key))
+        return 200, {"output": {"audio": {"url": f"https://example.invalid/{len(body['input']['text'])}.wav"}}}
+
+    def fake_get(url):
+        return 200, wav_bytes(int(url.rsplit("/", 1)[1].split(".")[0]) * 0.068)
+
+    monkeypatch.setattr(cloud_tts, "_post_json", fake_post)
+    monkeypatch.setattr(cloud_tts, "_get_bytes", fake_get)
+    monkeypatch.setattr(cloud_tts.keychain, "read", lambda service: "geheim")
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    config.save_settings({"tts_engine": "dashscope", "hosts": {"JONAS": {"cloud_voice": "lenn"}}})  # Lenn läuft über ein anderes Modell ohne Regie
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    ctx_id = c.post("/api/contexts/text", json={"title": "See", "text": SOURCE}).json()["id"]
+    job = c.post("/api/generate", json={"context_ids": [ctx_id], "format": "kritisch", "minutes": 1}).json()
+    for _ in range(200):
+        job = c.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] not in ("wartet", "laeuft"):
+            break
+        time.sleep(0.1)
+    assert job["status"] == "fertig", job
+    ep = c.get(f"/api/podcasts/{job['result']['episode_id']}").json()
+    assert ep["audio"]["ort"] == "cloud" and ep["audio"]["simuliert"] is False
+    assert ep["audio"]["sprecher"] == {"MARA": "longanlingxin", "JONAS": "lenn"} and ep["regie_sprache"] == "de"
+    assert len(sent) == len(ep["turns"])
+    assert all(key == "geheim" and url.startswith("https://dashscope-intl.aliyuncs.com/") for url, _, key in sent)
+    texts = [(b["input"]["voice"], b["input"]["text"]) for _, b, _ in sent]
+    assert len(texts) == len(set(texts)), "keine Zeile darf doppelt bezahlt werden"
+    mara = [b for _, b, _ in sent if b["model"] == "qwen-audio-3.1-tts-flash"]
+    lenn = [b for _, b, _ in sent if b["model"] == "qwen3-tts-flash"]
+    assert mara and all(b["input"]["voice"] == "longanlingxin_v3.1" and b["input"]["language_hints"] == ["de"] and b["input"]["instruction"].startswith("Warme, lebendige") for b in mara)
+    assert lenn and all("instruction" not in b["input"] and b["input"]["language_type"] == "German" for b in lenn)
+    assert "geheim" not in (config.PODCAST_DIR / ep["id"] / "episode.json").read_text("utf-8")
+    config.save_settings({"tts_engine": "mock", "hosts": {"JONAS": {"cloud_voice": "xunanchuan"}}})

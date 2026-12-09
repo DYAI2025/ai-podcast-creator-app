@@ -1,0 +1,5 @@
+Vorlagenstimmen für die lokale Sprachausgabe.
+
+Je Stimme eine WAV-Datei und eine gleichnamige TXT-Datei mit dem exakten Wortlaut der Aufnahme.
+mara und jonas wurden am 09.12.2026 mit Qwen3-TTS VoiceDesign aus einer Beschreibung erzeugt (keine echten Personen).
+Eine andere Stimme: neue name.wav und name.txt ablegen und in library/settings.json bei "local_voice" eintragen.

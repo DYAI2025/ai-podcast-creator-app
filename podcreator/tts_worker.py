@@ -61,6 +61,44 @@ class MlxCustomVoice:
         return write_wav(req["out"], audio, getattr(results[0], "sample_rate", SAMPLE_RATE))
 
 
+class MlxClone:
+    """Qwen3-TTS Base über mlx-audio: spricht mit einer Vorlagenstimme aus dem Ordner voices (name.wav plus name.txt mit dem Wortlaut).
+
+    Die Vorlagen wurden einmal mit Qwen3-TTS VoiceDesign als deutsche Stimmen entworfen. So klingt die Stimme über eine ganze Sendung gleich.
+    """
+
+    name = "mlx_clone"
+
+    def __init__(self, model_id: str, voices_dir: str):
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        from mlx_audio.tts.utils import load_model
+
+        self.model = load_model(model_id)
+        self.voices_dir = voices_dir
+        self.speakers = sorted(f[:-4] for f in os.listdir(voices_dir) if f.endswith(".wav") and os.path.exists(os.path.join(voices_dir, f[:-4] + ".txt")))
+
+    def synth(self, req: dict) -> float:
+        import numpy as np
+
+        speaker = str(req["speaker"]).lower()
+        if speaker not in self.speakers:
+            raise ValueError(f"Für {speaker!r} liegt keine Vorlagenstimme in {self.voices_dir}. Vorhanden: {', '.join(self.speakers) or 'keine'}")
+        with open(os.path.join(self.voices_dir, speaker + ".txt"), encoding="utf-8") as f:
+            ref_text = f.read().strip()
+        results = list(
+            self.model.generate(
+                text=req["text"],
+                ref_audio=os.path.join(self.voices_dir, speaker + ".wav"),
+                ref_text=ref_text,
+                lang_code=req.get("language") or "German",
+            )
+        )
+        if not results:
+            raise RuntimeError("Das Modell hat kein Audio geliefert.")
+        audio = np.concatenate([np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in results])
+        return write_wav(req["out"], audio, getattr(results[0], "sample_rate", SAMPLE_RATE))
+
+
 class Mock:
     """SIMULIERT: Töne statt Sprache, nur für Tests ohne Modell."""
 
@@ -82,6 +120,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default="mlx_custom")
     ap.add_argument("--model", default="")
+    ap.add_argument("--voices", default="")
     args = ap.parse_args()
 
     # Bibliotheken drucken gern auf stdout. Das Protokoll bekommt deshalb den echten stdout, alles andere geht nach stderr.
@@ -95,7 +134,12 @@ def main() -> None:
 
     t0 = time.time()
     try:
-        engine = Mock() if args.engine == "mock" else MlxCustomVoice(args.model)
+        if args.engine == "mock":
+            engine = Mock()
+        elif args.engine == "mlx_clone":
+            engine = MlxClone(args.model, args.voices)
+        else:
+            engine = MlxCustomVoice(args.model)
     except Exception as exc:
         send({"ready": False, "error": f"{type(exc).__name__}: {exc}"[:500]})
         return

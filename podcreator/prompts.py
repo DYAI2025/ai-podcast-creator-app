@@ -108,12 +108,17 @@ JONAS: neugierig-skeptisch, genau, trockener Humor. Er will es wirklich wissen, 
 Die beiden kennen sich lange und mögen sich. Sie fallen sich ins Wort, ziehen sich auf und nehmen einander ernst."""
 
 
-def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool) -> str:
+def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool, regie_de: bool = False) -> str:
     f = FORMATS[fmt]
     fact_lines = "\n".join(f'{x["id"]}: {x["aussage"]}' for x in facts) or "(keine)"
     open_points = "\n".join(f"- {p}" for p in board.get("offene_punkte", [])) or "- (keine notiert)"
     slim_board = {k: board.get(k) for k in ("titel", "kernfrage", "positionen", "beats") if board.get(k)}
     n_turns = max(16, round(words / 24))
+    regie = (
+        'Gib jedem Beitrag im Feld "regie" eine kurze deutsche Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amüsiert, schnell, neckend." oder "Leise, ernst, langsamer werdend.". Wechsle die Regie mit der Stimmung des Beats.'
+        if regie_de
+        else 'Gib jedem Beitrag im Feld "regie" eine kurze englische Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amused, quick, teasing." oder "Quiet, serious, slowing down.". Wechsle die Regie mit der Stimmung des Beats.'
+    )
     grounding = (
         "Alle Tatsachen im Gespräch stammen aus dieser Faktenbasis. Nichts dazuerfinden: keine weiteren Zahlen, Namen, Studien oder Zitate."
         if has_context
@@ -147,7 +152,7 @@ SO KLINGT ES NACH ZWEI MENSCHEN:
 - Die beiden nennen sich gelegentlich beim Namen, aber nicht in jedem Beitrag.
 - Beginne mit dem Cold Open, nicht mit einer Begrüßung. Ende mit einem Gedanken zum Mitnehmen und einer kurzen Verabschiedung beider.
 
-REGIE FÜR DIE STIMME: Gib jedem Beitrag im Feld "regie" eine kurze englische Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amused, quick, teasing." oder "Quiet, serious, slowing down.". Wechsle die Regie mit der Stimmung des Beats.
+REGIE FÜR DIE STIMME: {regie}
 
 AUSGABE, genau dieses JSON-Schema:
 {{

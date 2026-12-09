@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from . import config
+from . import config, keychain
 
 
 class LLMError(Exception):
@@ -35,15 +35,9 @@ def claude_cli_path() -> str | None:
 
 def get_api_key(service: str) -> tuple[str | None, str]:
     """Liest den Schlüssel aus dem Schlüsselbund; nur wenn dort nichts liegt, aus ANTHROPIC_API_KEY."""
-    sec = _find_bin("security", ("/usr/bin/security",))
-    if sec and service:
-        try:
-            r = subprocess.run([sec, "find-generic-password", "-s", service, "-w"], capture_output=True, text=True, timeout=30)
-            key = r.stdout.strip()
-            if r.returncode == 0 and key:
-                return key, f"Schlüsselbund ({service})"
-        except (OSError, subprocess.SubprocessError):
-            pass
+    key = keychain.read(service)
+    if key:
+        return key, f"Schlüsselbund ({service})"
     env = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if env:
         return env, "Umgebungsvariable ANTHROPIC_API_KEY"
@@ -52,14 +46,8 @@ def get_api_key(service: str) -> tuple[str | None, str]:
 
 def api_key_present(service: str) -> tuple[bool, str]:
     """Prüft nur, ob es den Eintrag gibt. Der Schlüssel selbst wird dabei nicht gelesen."""
-    sec = _find_bin("security", ("/usr/bin/security",))
-    if sec and service:
-        try:
-            r = subprocess.run([sec, "find-generic-password", "-s", service], capture_output=True, text=True, timeout=15)
-            if r.returncode == 0:
-                return True, f"Schlüsselbund ({service})"
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if keychain.exists(service):
+        return True, f"Schlüsselbund ({service})"
     if os.environ.get("ANTHROPIC_API_KEY", "").strip():
         return True, "Umgebungsvariable ANTHROPIC_API_KEY"
     return False, "nicht gefunden"

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
-from . import llm, prompts
+from . import config, llm, prompts
 
 SPEAKERS = ("MARA", "JONAS")
 Log = Callable[[str], None]
@@ -116,8 +116,10 @@ def make_script(
         raise ValueError(f"Unbekanntes Format: {fmt}")
     if not contexts and not topic.strip():
         raise ValueError("Ohne Kontext braucht es mindestens ein Thema.")
-    wpm = int(settings.get("words_per_minute", 150))
-    words = minutes * wpm
+    words = minutes * config.tempo(settings)
+    # Cloud-Stimmen erwarten die Sprechanweisung in der Sprache des Textes. Die lokalen Vorlagenstimmen nutzen keine,
+    # mit deutscher Regie lässt sich die Folge aber später ohne Verlust in der Cloud neu vertonen. Englisch braucht nur das alte lokale Modell.
+    regie_de = settings.get("tts_engine") != "mlx_custom"
     contexts = _budget_contexts(contexts, int(settings.get("max_context_chars", 300000)), log)
     usage_total = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
 
@@ -160,7 +162,7 @@ def make_script(
     progress("skript", 0.0)
     script, usage = _ask_json(
         prompts.SYSTEM,
-        prompts.script_prompt(board, ok, fmt, minutes, words, bool(contexts)),
+        prompts.script_prompt(board, ok, fmt, minutes, words, bool(contexts), regie_de),
         min(64000, 10000 + words * 4),
         settings,
         log,
@@ -186,6 +188,7 @@ def make_script(
         "offene_punkte": [str(p) for p in (board.get("offene_punkte") or [])],
         "fakten": facts,
         "turns": turns,
+        "regie_sprache": "de" if regie_de else "en",
         "pruefung": {
             "mit_kontext": bool(contexts),
             "fakten_gesamt": len(facts),

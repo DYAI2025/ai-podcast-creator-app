@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, config, ingest, jobs, library, llm, prompts, tts
+from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, prompts, tts
 
 app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
 _LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -50,18 +50,32 @@ def status():
         "llm": llm.status(s),
         "tts": {
             "engine": s["tts_engine"],
-            "model": s["tts_model"],
-            "model_cached": s["tts_engine"] == "mock" or _tts_model_cached(s["tts_model"]),
+            # bereit heißt: Cloud-Schlüssel vorhanden, lokales Modell im Cache oder Testtöne gewählt
+            "ready": _tts_ready(s),
             **tts.worker_state(),
         },
-        "words_per_minute": s["words_per_minute"],
-        "tts_rtf": s["tts_rtf"],
+        "words_per_minute": config.tempo(s),
+        "tts_rtf": config.rtf(s),
+        "rtf": {"cloud": s["tts_rtf_cloud"], "lokal": s["tts_rtf"]},
     }
+
+
+def _tts_ready(s: dict) -> bool:
+    if s["tts_engine"] == "dashscope":
+        return keychain.exists(s.get("dashscope_keychain_service", ""))
+    if s["tts_engine"] == "mlx_clone":
+        return _tts_model_cached(s["tts_model_clone"]) and all((config.VOICES_DIR / f"{h['local_voice']}.wav").exists() for h in s["hosts"].values())
+    return s["tts_engine"] == "mock" or _tts_model_cached(s["tts_model"])
 
 
 @app.get("/api/formats")
 def formats():
     return [{"id": k, "label": v["label"], "kurz": v["kurz"]} for k, v in prompts.FORMATS.items()]
+
+
+@app.get("/api/voices")
+def voices():
+    return {sex: [(k, v["label"]) for k, v in cloud_tts.VOICES.items() if v["sex"] == sex] for sex in ("f", "m")}
 
 
 # ---------- Kontexte ----------
@@ -243,13 +257,16 @@ def settings_get():
 @app.post("/api/settings")
 def settings_post(body: dict):
     for key in ("MARA", "JONAS"):
-        sp = ((body.get("hosts") or {}).get(key) or {}).get("speaker")
+        host = (body.get("hosts") or {}).get(key) or {}
+        sp, cv = host.get("speaker"), host.get("cloud_voice")
         if sp is not None and not re.fullmatch(r"[a-z_]{2,20}", str(sp)):
             raise HTTPException(422, "Ungültiger Sprechername.")
+        if cv is not None and cv not in cloud_tts.VOICES:
+            raise HTTPException(422, "Unbekannte Cloud-Stimme.")
     if body.get("llm_backend") not in (None, "api", "cli"):
         raise HTTPException(422, "Unbekannter KI-Zugang.")
-    if body.get("tts_engine") not in (None, "mlx_custom", "mock"):
-        raise HTTPException(422, "Unbekannte Sprach-Engine.")
+    if body.get("tts_engine") not in (None, "dashscope", "mlx_clone", "mlx_custom", "mock"):
+        raise HTTPException(422, "Unbekannte Sprachausgabe.")
     return config.save_settings(body)
 
 

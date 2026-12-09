@@ -27,6 +27,7 @@ def ffmpeg_path() -> str | None:
 def read_wav(path: str | Path) -> tuple[np.ndarray, int]:
     with wave.open(str(path), "rb") as w:
         sr, n, ch, width = w.getframerate(), w.getnframes(), w.getnchannels(), w.getsampwidth()
+        n = min(n, Path(path).stat().st_size // max(1, ch * width))  # manche Dateien nennen im Kopf eine Platzhalter-Länge
         raw = w.readframes(n)
     if width != 2:
         raise AudioError(f"{path}: nur 16-Bit-WAV wird gelesen.")

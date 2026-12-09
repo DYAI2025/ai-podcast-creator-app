@@ -57,6 +57,7 @@ def create(script: dict, contexts: list[dict], topic: str, fmt: str, minutes: in
         "erstellt": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "kontext": [{"id": c["id"], "title": c["title"], "kind": c["kind"], "origin": c.get("origin", "")} for c in contexts],
         "audio": None,
+        "regie_sprache": script.get("regie_sprache", "en"),
         **{k: script[k] for k in ("kernfrage", "beschreibung", "positionen", "beats", "offene_punkte", "fakten", "turns", "pruefung", "llm")},
     }
     store(ep)

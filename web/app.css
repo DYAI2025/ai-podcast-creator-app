@@ -302,3 +302,20 @@ legend { padding: 0; margin-bottom: 6px; color: var(--asche); font-size: 13px; }
   .roehre__glas::after, .spule, .zaehler.laeuft .zaehler__punkte { animation: none; }
   .balken > i, .boot { transition: none; }
 }
+
+/* ---------- Aufgeräumt: Nebensachen eingeklappt ---------- */
+.klappe { margin-top: 16px; border-top: 1px solid var(--linie); }
+.klappe > summary { cursor: pointer; padding: 11px 2px; color: var(--asche); list-style: none; user-select: none; }
+.klappe > summary::-webkit-details-marker { display: none; }
+.klappe > summary::before { content: "[+] "; white-space: pre; }
+.klappe[open] > summary::before { content: "[-] "; }
+.klappe[open] > summary, .klappe > summary:hover { color: var(--glut); }
+.klappe[open] { padding-bottom: 8px; }
+.klappe .reiter { margin-top: 4px; }
+.reihe--feld { flex-wrap: nowrap; margin-bottom: 4px; }
+.reihe--feld > input { flex: 1; min-width: 0; }
+.dauer--spalte { flex-direction: column; gap: 8px; }
+.dauer--spalte span { line-height: 1.45; }
+.taste--klein { padding: 9px 12px; font-size: 13px; color: #b3aa98; background: linear-gradient(180deg, #3a362f, #2b2823); }
+.tasten__band { margin-bottom: 10px; }
+.lampe--fehlt i { border-color: #fff; }

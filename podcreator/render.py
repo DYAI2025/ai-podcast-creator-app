@@ -5,11 +5,12 @@ import hashlib
 import json
 import shutil
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable
 
 import numpy as np
 
-from . import audio, config, library, tts
+from . import audio, cloud_tts, config, library, tts
 
 SAMPLE_TEXT = {
     "MARA": "Hallo, ich bin Mara. Schön, dass du da bist! Heute nehmen wir uns ein Thema vor, das mich wirklich überrascht hat.",
@@ -21,8 +22,22 @@ class Cancelled(Exception):
     pass
 
 
-def instruct_for(host: dict, regie: str) -> str:
-    return " ".join(x for x in (host.get("persona", "").strip(), regie.strip()) if x)
+def voice_for(host: dict, settings: dict) -> str:
+    engine = settings.get("tts_engine")
+    return host.get({"dashscope": "cloud_voice", "mlx_clone": "local_voice"}.get(engine, "speaker"), "")
+
+
+def instruct_for(host: dict, regie: str, settings: dict, regie_lang: str) -> str:
+    """Sprechanweisung aus Grundhaltung des Hosts plus Regie der Zeile.
+
+    Die Cloud-Stimmen erwarten die Anweisung in der Sprache des Textes (Deutsch), das lokale Modell auf Englisch.
+    Passt die Sprache der Regie nicht zur Sprachausgabe, bleibt nur die Grundhaltung.
+    """
+    if settings.get("tts_engine") == "mlx_clone":
+        return ""  # die Vorlagenstimmen nehmen keine Anweisung an
+    want = "de" if config.is_cloud(settings) else "en"
+    persona = host.get("persona_de" if want == "de" else "persona", "").strip()
+    return " ".join(x for x in (persona, regie.strip() if regie_lang == want else "") if x)
 
 
 def _plausible(text: str, dur: float) -> bool:
@@ -31,10 +46,13 @@ def _plausible(text: str, dur: float) -> bool:
     return 0.3 * expected <= dur <= 3.0 * expected + 4.0
 
 
-def synth_line(worker: tts.Worker, text: str, speaker: str, instruct: str, language: str, out: str) -> dict:
+def synth_line(worker, text: str, speaker: str, instruct: str, language: str, out: str) -> dict:
     last = None
     for _ in range(2):
-        last = worker.synth(text, speaker, instruct, language, out)
+        try:
+            last = worker.synth(text, speaker, instruct, language, out)
+        except cloud_tts.CloudError as exc:
+            raise tts.TTSError(str(exc)) from exc
         if _plausible(text, last["audio_s"]):
             return last
     return last  # zweimal unplausibel: nehmen, was da ist, statt die Folge zu verlieren
@@ -51,52 +69,74 @@ def render(
     hosts = settings["hosts"]
     language = settings.get("tts_language", "German")
     engine = settings.get("tts_engine", "mlx_custom")
+    cloud = config.is_cloud(settings)
+    regie_lang = ep.get("regie_sprache", "en")
     seg_dir = library.ep_dir(ep_id) / "_segments"
     seg_dir.mkdir(exist_ok=True)
     index_file = seg_dir / "index.json"
     index = json.loads(index_file.read_text("utf-8")) if index_file.exists() else {}
 
-    plan = []  # (turn_idx, datei, text, sprecher, instruct, hash)
+    plan = []  # (turn_idx, datei, text, stimme, instruct, hash)
     for i, turn in enumerate(ep["turns"]):
         host = hosts[turn["sprecher"]]
-        ins = instruct_for(host, turn.get("regie", ""))
+        voice = voice_for(host, settings)
+        ins = instruct_for(host, turn.get("regie", ""), settings, regie_lang)
         for j, chunk in enumerate(audio.split_text(turn["text"])):
-            h = hashlib.sha1("|".join((engine, settings.get("tts_model", ""), host["speaker"], ins, language, chunk)).encode()).hexdigest()
-            plan.append((i, f"{i:04d}_{j}.wav", chunk, host["speaker"], ins, h))
+            h = hashlib.sha1("|".join((engine, voice, ins, language, chunk)).encode()).hexdigest()
+            plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h))
 
     todo = [p for p in plan if not (index.get(p[1]) == p[5] and (seg_dir / p[1]).exists())]
     total_chars = sum(len(p[2]) for p in plan) or 1
     done_chars = total_chars - sum(len(p[2]) for p in todo)
-    if len(todo) < len(plan):
+    if 0 < len(todo) < len(plan):
         log(f"{len(plan) - len(todo)} von {len(plan)} Zeilen liegen schon vor und werden übernommen.")
 
     t_start = time.time()
     if todo:
         progress("stimmen", done_chars / total_chars, None)
-        log("Sprachmodell wird geladen. Auf dem M1 dauert das ein bis zwei Minuten.")
+        log("Verbindung zur Qwen-Cloud wird aufgebaut." if cloud else "Sprachmodell wird geladen. Auf dem M1 dauert das ein bis zwei Minuten.")
         worker = tts.get_worker(settings)
         if cancelled():
             raise Cancelled()
-        log(f"Sprachmodell bereit ({worker.load_s:.0f} s). {len(todo)} Zeilen werden gesprochen.")
-        spent_proc = spent_chars = 0.0
-        for n, (_i, name, chunk, speaker, ins, h) in enumerate(todo, 1):
-            if cancelled():
-                raise Cancelled()
-            try:
-                res = synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name))
-            except tts.TTSError:
+        log(f"{len(todo)} Zeilen werden in der Cloud gesprochen." if cloud else f"Sprachmodell bereit ({worker.load_s:.0f} s). {len(todo)} Zeilen werden gesprochen.")
+        parallel = max(1, int(getattr(worker, "parallel", 1)))
+        finished = 0
+
+        def one(item):
+            _i, name, chunk, speaker, ins, _h = item
+            return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name))
+
+        pool = ThreadPoolExecutor(max_workers=parallel)
+        try:
+            queue = list(todo)
+            running = set()
+            while queue or running:
                 if cancelled():
-                    raise Cancelled() from None
-                raise
-            index[name] = h
-            index_file.write_text(json.dumps(index), "utf-8")
-            done_chars += len(chunk)
-            spent_proc += res["proc_s"]
-            spent_chars += len(chunk)
-            eta = (total_chars - done_chars) * (spent_proc / max(1.0, spent_chars))
-            progress("stimmen", done_chars / total_chars, eta)
-            if n == 1 or n % 5 == 0 or n == len(todo):
-                log(f"Zeile {n} von {len(todo)} gesprochen ({res['audio_s']:.1f} s Audio in {res['proc_s']:.0f} s).")
+                    raise Cancelled()
+                while queue and len(running) < parallel:
+                    running.add(pool.submit(one, queue.pop(0)))
+                done, running = wait(running, timeout=1.0, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        (_i, name, chunk, _sp, _ins, h), res = fut.result()
+                    except tts.TTSError:
+                        if cancelled():
+                            raise Cancelled() from None
+                        raise
+                    index[name] = h
+                    index_file.write_text(json.dumps(index), "utf-8")
+                    done_chars += len(chunk)
+                    finished += 1
+                    elapsed = time.time() - t_start
+                    spoken = done_chars - (total_chars - sum(len(p[2]) for p in todo))
+                    eta = (total_chars - done_chars) * elapsed / max(1, spoken)
+                    progress("stimmen", done_chars / total_chars, eta)
+                    if finished == 1 or finished % 5 == 0 or finished == len(todo):
+                        log(f"Zeile {finished} von {len(todo)} gesprochen ({res['audio_s']:.1f} s Audio in {res['proc_s']:.0f} s).")
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+            if cloud:
+                worker.close()
 
     # Zusammensetzen
     progress("schnitt", 0.0, None)
@@ -138,27 +178,30 @@ def render(
     duration = audio.mp3_duration(mp3) or duration
 
     words = sum(len(t["text"].split()) for t in ep["turns"])
+    elapsed = time.time() - t_start
     ep["audio"] = {
         "datei": mp3.name,
         "dauer_s": round(duration, 1),
         "engine": engine,
-        "modell": settings.get("tts_model") if engine != "mock" else None,
+        "ort": "cloud" if cloud else "simuliert" if engine == "mock" else "lokal",
         "simuliert": engine == "mock",
-        "sprecher": {k: v["speaker"] for k, v in hosts.items()},
-        "rechenzeit_s": round(time.time() - t_start),
+        "sprecher": {k: voice_for(v, settings) for k, v in hosts.items()},
+        "rechenzeit_s": round(elapsed),
         "woerter_pro_minute": round(words / (duration / 60)) if duration else None,
     }
     library.store(ep)
     library.write_script_md(ep)
     shutil.rmtree(seg_dir, ignore_errors=True)
 
-    # Sprechtempo für künftige Längenplanung nachführen
+    # Sprechtempo und Rechenzeit für künftige Schätzungen nachführen, getrennt nach lokal und Cloud
     if engine != "mock" and ep["audio"]["woerter_pro_minute"]:
-        old_wpm = int(settings.get("words_per_minute", 150))
+        wkey = "words_per_minute_cloud" if cloud else "words_per_minute"
+        rkey = "tts_rtf_cloud" if cloud else "tts_rtf"
+        old_wpm = int(settings.get(wkey, 140))
         new_wpm = int(max(110, min(185, round(0.5 * old_wpm + 0.5 * ep["audio"]["woerter_pro_minute"]))))
-        changes = {"words_per_minute": new_wpm} if new_wpm != old_wpm else {}
+        changes = {wkey: new_wpm} if new_wpm != old_wpm else {}
         if len(todo) == len(plan) and duration > 20:  # nur vollständige Läufe sagen etwas über die Rechenzeit
-            changes["tts_rtf"] = round(0.5 * float(settings.get("tts_rtf", 4.7)) + 0.5 * (time.time() - t_start) / duration, 2)
+            changes[rkey] = round(0.5 * float(settings.get(rkey, 1.0)) + 0.5 * elapsed / duration, 2)
         if changes:
             config.save_settings(changes)
     progress("schnitt", 1.0, None)
@@ -170,15 +213,19 @@ def render(
 def sample(host_key: str, settings: dict, log: Callable[[str], None]) -> str:
     """Kurze Stimmprobe für einen Host; gibt den Dateinamen im Ordner stimmproben zurück."""
     host = settings["hosts"][host_key]
+    voice = voice_for(host, settings)
     out_dir = config.DATA_DIR / "stimmproben"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"{host_key.lower()}_{host['speaker']}_{int(time.time())}.wav"
+    name = f"{host_key.lower()}_{voice}_{int(time.time())}.wav"
     for old in out_dir.glob(f"{host_key.lower()}_*.wav"):
         old.unlink(missing_ok=True)
-    log("Sprachmodell wird geladen, falls es noch nicht läuft.")
+    if not config.is_cloud(settings):
+        log("Sprachmodell wird geladen, falls es noch nicht läuft.")
     worker = tts.get_worker(settings)
-    res = synth_line(worker, SAMPLE_TEXT[host_key], host["speaker"], instruct_for(host, "Warm, welcoming, lively."), settings.get("tts_language", "German"), str(out_dir / name))
+    regie = "Warm, einladend, lebendig." if config.is_cloud(settings) else "Warm, welcoming, lively."
+    lang = "de" if config.is_cloud(settings) else "en"
+    res = synth_line(worker, SAMPLE_TEXT[host_key], voice, instruct_for(host, regie, settings, lang), settings.get("tts_language", "German"), str(out_dir / name))
     a, sr = audio.read_wav(out_dir / name)
     audio.write_wav(out_dir / name, audio.level(audio.trim(a, sr)), sr)
-    log(f"Stimmprobe {host['name']} ({host['speaker']}): {res['audio_s']:.1f} s Audio in {res['proc_s']:.0f} s.")
+    log(f"Stimmprobe {host['name']} ({voice}): {res['audio_s']:.1f} s Audio in {res['proc_s']:.0f} s.")
     return name

@@ -10,18 +10,14 @@ const S = {
   view: 'kontext',
   contexts: [], selected: new Set(),
   formats: [], status: null, settings: null, podcasts: [],
-  gen: { topic: '', format: 'ausfuehrlich', minutes: 5, backend: null },
+  gen: { topic: '', format: 'ausfuehrlich', minutes: 5 },
   job: null, jobTimer: null, resultId: null,
-  ep: null, tab: 'skript',
-  probe: {},
+  ep: null, tab: 'skript', mehr: false,
+  voices: null, probe: {},
 };
 
 const HOSTS = { MARA: 'Mara', JONAS: 'Jonas' };
 const STUFEN = [['kontext', 'Kontext lesen'], ['storyboard', 'Fakten und Storyboard'], ['pruefung', 'Belege prüfen'], ['skript', 'Gespräch schreiben'], ['stimmen', 'Stimmen sprechen'], ['schnitt', 'Schneiden und kodieren']];
-const STIMMEN = {
-  MARA: [['serena', 'Serena, warm und sanft'], ['vivian', 'Vivian, hell und etwas kantig'], ['sohee', 'Sohee, warm und gefühlvoll'], ['ono_anna', 'Ono Anna, leicht und verspielt']],
-  JONAS: [['aiden', 'Aiden, sonnig mit klarer Mitte'], ['ryan', 'Ryan, dynamisch und rhythmisch'], ['uncle_fu', 'Uncle Fu, tief und erfahren'], ['eric', 'Eric, lebhaft und leicht rau'], ['dylan', 'Dylan, jung und direkt']],
-};
 const ARTEN = { pdf: 'PDF', txt: 'TXT', md: 'MD', youtube: 'YOUTUBE' };
 
 // ---------- Helfer ----------
@@ -97,14 +93,16 @@ function zeige(view) {
 
 function zeichneLampen() {
   const st = S.status;
-  const lampe = (an, text, fehlt = false) => `<span class="lampe ${an ? 'lampe--an' : fehlt ? 'lampe--fehlt' : ''}"><i></i>${esc(text)}</span>`;
-  if (!st) { $('#lampen').innerHTML = lampe(false, 'Keine Verbindung zur App', true); return; }
-  const ki = st.llm.api_key_found ? lampe(true, 'KI: Schlüssel im Schlüsselbund gefunden')
-    : st.llm.cli_found ? lampe(true, 'KI: Claude-Abo verfügbar, kein API-Schlüssel') : lampe(false, 'KI: kein Zugang gefunden', true);
-  const tts = st.tts.engine === 'mock' ? lampe(false, 'Stimmen: Testtöne, simuliert', true)
-    : st.tts.model_cached ? lampe(true, st.tts.loaded ? 'Stimmen: Qwen3-TTS geladen' : 'Stimmen: Qwen3-TTS vorhanden') : lampe(false, 'Stimmen: Modell fehlt im lokalen Cache', true);
-  const ff = st.ffmpeg ? lampe(true, 'Schnitt: ffmpeg bereit') : lampe(false, 'Schnitt: ffmpeg fehlt', true);
-  $('#lampen').innerHTML = `${ki}${tts}${ff}<span class="lampen__ende">${zahl(st.disk_free_gb)} GB frei, Version ${esc(st.version)}</span>`;
+  const lampe = (an, text) => `<span class="lampe ${an ? 'lampe--an' : 'lampe--fehlt'}"><i></i>${esc(text)}</span>`;
+  if (!st) { $('#lampen').innerHTML = lampe(false, 'Keine Verbindung zur App'); return; }
+  const fehlt = [];
+  if (!st.llm.api_key_found && !st.llm.cli_found) fehlt.push('Kein Zugang zu Claude gefunden');
+  if (!st.tts.ready) fehlt.push(st.tts.engine === 'dashscope' ? 'Alibaba-Schlüssel für die Cloud-Stimmen fehlt' : 'Sprachmodell oder Vorlagenstimmen fehlen auf diesem Rechner');
+  if (st.tts.engine === 'mock') fehlt.push('Testtöne statt Stimmen gewählt');
+  if (!st.ffmpeg) fehlt.push('ffmpeg fehlt');
+  if (st.disk_free_gb < 3) fehlt.push(`Nur noch ${zahl(st.disk_free_gb)} GB frei`);
+  const stimmen = { dashscope: 'Qwen-Cloud', mlx_clone: 'Qwen3-TTS auf diesem Rechner', mlx_custom: 'Qwen3-TTS auf diesem Rechner (alte Stimmen)', mock: 'Testtöne' }[st.tts.engine];
+  $('#lampen').innerHTML = fehlt.length ? fehlt.map((t) => lampe(false, t)).join('') : lampe(true, `Bereit. Skript: Claude, Stimmen: ${stimmen}`);
 }
 
 function zeichneTasten() {
@@ -120,7 +118,7 @@ function vKontext() {
   const zeilen = S.contexts.map((c) => `
     <li class="${S.selected.has(c.id) ? 'ist-gewaehlt' : ''}">
       <label><input type="checkbox" class="kreuz" data-wahl="${c.id}" ${S.selected.has(c.id) ? 'checked' : ''}><span class="liste__titel">${esc(c.title)}</span></label>
-      <div class="liste__daten"><span class="marke">${ARTEN[c.kind] || esc(c.kind)}</span>${zahl(c.words)} Wörter, geladen ${wann(c.added_at)}</div>
+      <div class="liste__daten"><span class="marke">${ARTEN[c.kind] || esc(c.kind)}</span>${zahl(c.words)} Wörter</div>
       <div class="liste__knoepfe">
         <button class="knopf knopf--klein knopf--still" data-act="ansehen" data-id="${c.id}">Ansehen</button>
         <button class="knopf knopf--klein knopf--still" data-act="kontext-loeschen" data-id="${c.id}">Löschen</button>
@@ -128,28 +126,24 @@ function vKontext() {
     </li>`).join('');
   const n = S.selected.size;
   return `
-    <div class="kopf"><h2>Kontext laden</h2>
-      <p>Woraus soll die Sendung entstehen? Lade Textdateien, PDFs oder das Transkript eines YouTube-Videos. Alles bleibt in deinem Ordner auf diesem Rechner.</p></div>
+    <div class="kopf"><h2>Kontext laden</h2><p>Woraus soll die Sendung entstehen?</p></div>
     <div class="abwurf" id="abwurf" role="button" tabindex="0" data-act="dateien">
-      <strong>Dateien hier ablegen</strong>oder klicken und auswählen. Gelesen werden txt, md und pdf.
+      <strong>Dateien hier ablegen</strong>oder klicken und auswählen: txt, md, pdf
     </div>
-    <div class="zweispaltig">
-      <form data-form="youtube">
-        <label class="feld"><span>YouTube-Link (es wird das Transkript geladen)</span>
-          <input type="url" id="yt-url" placeholder="https://www.youtube.com/watch?v=…" required></label>
-        <button class="knopf" type="submit">Transkript laden</button>
-      </form>
+    <form data-form="youtube" class="reihe reihe--feld">
+      <input type="url" id="yt-url" aria-label="YouTube-Link" placeholder="YouTube-Link einfügen, das Transkript wird geladen" required>
+      <button class="knopf" type="submit">Transkript laden</button>
+    </form>
+    <details class="klappe"><summary>Text einfügen</summary>
       <form data-form="text">
-        <label class="feld"><span>Oder Text einfügen</span><textarea id="text-inhalt" placeholder="Notizen, Artikel, Rohmaterial …" required></textarea></label>
-        <div class="reihe"><input type="text" id="text-titel" placeholder="Titel für diesen Text" style="flex:1; min-width:180px">
+        <label class="feld"><span>Text</span><textarea id="text-inhalt" placeholder="Notizen, Artikel, Rohmaterial …" required></textarea></label>
+        <div class="reihe reihe--feld"><input type="text" id="text-titel" aria-label="Titel" placeholder="Titel für diesen Text">
           <button class="knopf" type="submit">Als Kontext speichern</button></div>
       </form>
-    </div>
-    <h3>Geladene Kontexte</h3>
-    ${S.contexts.length ? `<ul class="liste">${zeilen}</ul>` : '<div class="leer">Noch nichts geladen. Zieh eine Datei auf dieses Fenster oder füge oben einen Link ein.</div>'}
+    </details>
+    ${S.contexts.length ? `<ul class="liste" style="margin-top:18px">${zeilen}</ul>` : '<div class="leer" style="margin-top:18px">Noch nichts geladen.</div>'}
     <div class="reihe" style="margin-top:16px">
-      <button class="knopf knopf--haupt" data-act="zum-generator">${n ? `Mit ${n} ${n === 1 ? 'Kontext' : 'Kontexten'} zum Generator` : 'Weiter zum Generator'}</button>
-      <span class="leise">${n ? 'Angekreuzte Kontexte gehen in die Sendung.' : 'Kreuze an, was in die Sendung soll.'}</span>
+      <button class="knopf knopf--haupt" data-act="zum-generator">${n ? `Mit ${n} ${n === 1 ? 'Kontext' : 'Kontexten'} weiter` : 'Weiter zum Generator'}</button>
     </div>`;
 }
 
@@ -169,39 +163,38 @@ async function ladeDateien(files) {
 }
 
 // ---------- Ansicht: Generator ----------
-function schaetzung() {
-  const rtf = (S.status && S.status.tts_rtf) || 4.7;
-  if (S.status && S.status.tts.engine === 'mock') return 'Testtöne sind sofort fertig. Die Stimmen sind dann simuliert.';
-  const min = Math.round(S.gen.minutes * rtf + 2);
-  return `Rechenzeit für die Stimmen: etwa ${min} Minuten. Dieser Rechner braucht zuletzt das ${String(rtf).replace('.', ',')}-Fache der Audiodauer. Der Auftrag läuft im Hintergrund weiter.`;
+function minuten(engine) {
+  const st = S.status;
+  const rtf = engine === 'dashscope' ? st.rtf.cloud : st.rtf.lokal;
+  return Math.max(1, Math.round(S.gen.minutes * rtf + 3));
+}
+
+function stimmenWahl() {
+  const st = S.status;
+  if (!st) return '';
+  const e = st.tts.engine;
+  return `
+    <label><input type="radio" class="kreuz" name="gen-tts" value="dashscope" ${e === 'dashscope' ? 'checked' : ''}><span>Cloud, fertig in etwa ${minuten('dashscope')} Minuten</span></label>
+    <label><input type="radio" class="kreuz" name="gen-tts" value="mlx_clone" ${e === 'mlx_clone' ? 'checked' : ''}><span>Lokal auf diesem Rechner, etwa ${minuten('mlx_clone')} Minuten</span></label>
+    ${e === 'mock' ? '<label><input type="radio" class="kreuz" name="gen-tts" value="mock" checked><span>Testtöne (in den Einstellungen gewählt)</span></label>' : ''}`;
 }
 
 function vGenerator() {
   const gewaehlt = S.contexts.filter((c) => S.selected.has(c.id));
-  const backend = S.gen.backend || (S.settings && S.settings.llm_backend) || 'api';
   const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status);
   return `
     <div class="kopf"><h2>Podcast generieren</h2>
-      <p>Claude baut aus deinen Kontexten eine Faktenbasis, ein Storyboard und ein Gespräch für Mara und Jonas. Danach spricht Qwen3-TTS jede Zeile auf diesem Rechner.</p></div>
-    <h3>Kontext</h3>
-    ${gewaehlt.length
-      ? `<ul class="liste">${gewaehlt.map((c) => `<li><span class="liste__titel">${esc(c.title)}</span><div class="liste__daten"><span class="marke">${ARTEN[c.kind] || esc(c.kind)}</span>${zahl(c.words)} Wörter</div></li>`).join('')}</ul>`
-      : '<div class="leer">Kein Kontext gewählt. Ohne Kontext entsteht die Sendung aus dem Wissen des Modells und wird als unbelegt markiert.</div>'}
-    <div class="reihe" style="margin:10px 0 4px"><button class="knopf knopf--klein knopf--still" data-view="kontext">Kontexte wählen</button></div>
-
-    <h3>Auftrag</h3>
-    <label class="feld"><span>Thema und Fokus ${gewaehlt.length ? '(freiwillig)' : '(nötig, weil kein Kontext gewählt ist)'}</span>
-      <input type="text" id="gen-topic" value="${esc(S.gen.topic)}" placeholder="Worum soll es gehen? Leer lassen, dann sucht die Redaktion den spannendsten Zugang."></label>
+      <p>${gewaehlt.length ? `Aus: ${gewaehlt.map((c) => esc(c.title)).join(', ')}` : 'Kein Kontext gewählt. Die Sendung entsteht dann aus dem Wissen des Modells und gilt als unbelegt.'}
+        <button class="knopf knopf--klein knopf--still" data-view="kontext" style="margin-left:8px">ändern</button></p></div>
+    <label class="feld"><span>Thema und Fokus ${gewaehlt.length ? '(freiwillig)' : ''}</span>
+      <input type="text" id="gen-topic" value="${esc(S.gen.topic)}" placeholder="Worum soll es gehen?"></label>
     <fieldset><legend>Format</legend><div class="wahl">
       ${S.formats.map((f) => `<label><input type="radio" class="kreuz" name="format" value="${f.id}" ${S.gen.format === f.id ? 'checked' : ''}><span><b>${esc(f.label)}</b></span><small>${esc(f.kurz)}</small></label>`).join('')}
     </div></fieldset>
     <fieldset><legend>Zieldauer</legend><div class="dauer">
       ${[2, 5, 10, 15, 20].map((m) => `<label><input type="radio" class="kreuz" name="minutes" value="${m}" ${S.gen.minutes === m ? 'checked' : ''}><span>${m} Minuten</span></label>`).join('')}
-    </div><p class="leise klein" id="schaetzung">${esc(schaetzung())}</p></fieldset>
-    <fieldset><legend>KI-Zugang für das Skript (Claude Opus 5.5, Effort medium)</legend><div class="dauer">
-      <label><input type="radio" class="kreuz" name="backend" value="api" ${backend === 'api' ? 'checked' : ''}><span>Anthropic-API mit dem Schlüssel aus dem Schlüsselbund</span></label>
-      <label><input type="radio" class="kreuz" name="backend" value="cli" ${backend === 'cli' ? 'checked' : ''}><span>Claude-Abo über die claude-CLI</span></label>
     </div></fieldset>
+    <fieldset><legend>Stimmen</legend><div class="dauer" id="stimmen-wahl">${stimmenWahl()}</div></fieldset>
     <div class="reihe"><button class="knopf knopf--haupt" data-act="generieren" ${laeuft ? 'disabled' : ''}>Podcast generieren</button>
       ${laeuft ? '<span class="leise">Es läuft schon ein Auftrag.</span>' : ''}</div>
     <div id="lauf">${vLauf()}</div>`;
@@ -363,13 +356,13 @@ function vPlayer() {
     </div>
     <div class="spur" id="spur" data-act="springen" title="Klicken zum Springen"><i id="spur-stand"></i></div>
     <div class="laufband" id="laufband" aria-live="off"></div>
-    <div class="reihe">
-      ${ep.status === 'entwurf' ? `<button class="knopf" data-act="speichern" data-id="${ep.id}">Im Archiv speichern</button>` : ''}
-      ${hat ? `<button class="knopf knopf--still" data-act="finder" data-id="${ep.id}">Audiodatei im Finder zeigen</button>` : ''}
-      ${hat ? `<button class="knopf knopf--still" data-act="vertonen" data-id="${ep.id}">Neu vertonen</button>` : ''}
-    </div>
-    <div class="reiter" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${esc(l)}</button>`).join('')}</div>
-    <div id="reiter-inhalt">${vReiter()}</div>`;
+    ${ep.status === 'entwurf' ? `<div class="reihe"><button class="knopf" data-act="speichern" data-id="${ep.id}">Im Archiv speichern</button></div>` : ''}
+    <details class="klappe" id="mehr" ${S.mehr ? 'open' : ''}><summary>Skript, Storyboard und Belege</summary>
+      <div class="reiter" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${esc(l)}</button>`).join('')}</div>
+      <div id="reiter-inhalt">${vReiter()}</div>
+      ${hat ? `<div class="reihe" style="margin-top:18px"><button class="knopf knopf--klein knopf--still" data-act="finder" data-id="${ep.id}">Audiodatei im Finder zeigen</button>
+        <button class="knopf knopf--klein knopf--still" data-act="vertonen" data-id="${ep.id}">Mit den aktuellen Stimmen neu vertonen</button></div>` : ''}
+    </details>`;
 }
 
 function vReiter() {
@@ -393,7 +386,7 @@ function vReiter() {
     const l = ep.llm || {};
     return `<ul class="fakten">${(ep.kontext || []).map((c, i) => `<li><span class="marke">K${i + 1} ${ARTEN[c.kind] || esc(c.kind)}</span>${esc(c.title)}<q>${esc(c.origin || '')}</q></li>`).join('') || '<li>Kein Kontext.</li>'}</ul>
       <p class="leise klein" style="margin-top:14px">Skript: ${esc(l.model || '')} über ${l.backend === 'cli' ? 'Claude-Abo' : 'Anthropic-API'}, Effort ${esc(l.effort || '')}${l.cost_usd ? `, rund ${String(l.cost_usd.toFixed(2)).replace('.', ',')} US-Dollar` : ''}.
-      ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : 'Qwen3-TTS lokal'}, Mara ${esc(ep.audio.sprecher.MARA)}, Jonas ${esc(ep.audio.sprecher.JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
+      ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : ep.audio.ort === 'cloud' ? 'Qwen-Cloud' : 'Qwen3-TTS lokal'}, Mara ${esc(ep.audio.sprecher.MARA)}, Jonas ${esc(ep.audio.sprecher.JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
   }
   return `<ol class="skript" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}"><b>${HOSTS[t.sprecher]}</b><span>${esc(t.text)}${(t.fakten || []).map((f) => `<sup>${esc(f)}</sup>`).join('')}</span></li>`).join('')}</ol>`;
 }
@@ -445,43 +438,44 @@ async function ladeEpisode(id, wechseln = true) {
 
 // ---------- Ansicht: System ----------
 function vSystem() {
-  const st = S.status, se = S.settings;
-  if (!st || !se) return '<div class="kopf"><h2>System</h2><p>Die App antwortet nicht.</p></div>';
-  const host = (key) => `
-    <div>
-      <label class="feld"><span>${HOSTS[key]}</span>
-        <select data-stimme="${key}">${STIMMEN[key].map(([v, l]) => `<option value="${v}" ${se.hosts[key].speaker === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-      <div class="reihe"><button class="knopf knopf--klein" data-act="probe" data-id="${key}">Stimmprobe erzeugen</button>
+  const st = S.status, se = S.settings, vo = S.voices;
+  if (!st || !se || !vo) return '<div class="kopf"><h2>Einstellungen</h2><p>Die App antwortet nicht.</p></div>';
+  const cloud = se.tts_engine === 'dashscope';
+  const probe = (key) => `<div class="reihe"><button class="knopf knopf--klein" data-act="probe" data-id="${key}">Stimmprobe ${HOSTS[key]}</button>
         ${S.probe[key] ? `<button class="knopf knopf--klein knopf--still" data-act="probe-hoeren" data-id="${key}">Nochmal hören</button>` : ''}
-        <span class="leise klein" data-probe="${key}"></span></div>
+        <span class="leise klein" data-probe="${key}"></span></div>`;
+  const host = (key, sex) => `
+    <div>
+      ${cloud ? `<label class="feld"><span>${HOSTS[key]}</span>
+        <select data-stimme="${key}" data-feld="cloud_voice">${vo[sex].map(([v, l]) => `<option value="${v}" ${se.hosts[key].cloud_voice === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
+      ${probe(key)}
     </div>`;
   return `
-    <div class="kopf"><h2>System</h2><p>Stimmen, KI-Zugang und Speicherort.</p></div>
+    <div class="kopf"><h2>Einstellungen</h2></div>
     <h3>Stimmen</h3>
-    <p class="leise">Die mitgelieferten Stimmen kommen aus dem Englischen, Chinesischen, Japanischen und Koreanischen und sprechen hier Deutsch. Welche gut klingt, entscheidet dein Ohr. Eine Stimmprobe braucht etwa zwei Minuten, weil das Modell erst geladen wird.</p>
-    <div class="zweispaltig">${host('MARA')}${host('JONAS')}</div>
-
-    <h3>KI-Zugang</h3>
-    <fieldset><legend>Voreinstellung für neue Sendungen</legend><div class="dauer">
-      <label><input type="radio" class="kreuz" name="sys-backend" value="api" ${se.llm_backend === 'api' ? 'checked' : ''}><span>Anthropic-API (${st.llm.api_key_found ? 'Schlüssel gefunden' : 'kein Schlüssel gefunden'})</span></label>
-      <label><input type="radio" class="kreuz" name="sys-backend" value="cli" ${se.llm_backend === 'cli' ? 'checked' : ''}><span>Claude-Abo (${st.llm.cli_found ? 'claude-CLI gefunden' : 'claude-CLI fehlt'})</span></label>
+    <fieldset><div class="dauer dauer--spalte">
+      <label><input type="radio" class="kreuz" name="sys-tts" value="dashscope" ${cloud ? 'checked' : ''}><span>Cloud: fertig in Sekunden. Der Text jeder Zeile geht dafür an Alibaba Cloud in Singapur.</span></label>
+      <label><input type="radio" class="kreuz" name="sys-tts" value="mlx_clone" ${se.tts_engine === 'mlx_clone' ? 'checked' : ''}><span>Lokal: der Mac rechnet die Stimmen selbst, kein Text geht an Alibaba. Zwei entworfene deutsche Stimmen, braucht etwa das ${String(st.rtf.lokal).replace('.', ',')}-Fache der Audiodauer.</span></label>
+      <label><input type="radio" class="kreuz" name="sys-tts" value="mock" ${se.tts_engine === 'mock' ? 'checked' : ''}><span>Testtöne statt Stimmen, zum Ausprobieren.</span></label>
     </div></fieldset>
-    <form data-form="schluessel" class="reihe" style="align-items:flex-end">
-      <label class="feld" style="flex:1; min-width:240px; margin:0"><span>Name des Schlüsselbund-Eintrags mit dem Anthropic-Schlüssel</span>
-        <input type="text" id="sys-dienst" value="${esc(se.keychain_service)}"></label>
-      <button class="knopf" type="submit">Übernehmen</button>
-    </form>
-    <p class="leise klein" style="margin-top:8px">Modell ${esc(se.llm_model)}, Effort ${esc(se.llm_effort)}. Der Schlüssel wird nur beim Schreiben eines Skripts gelesen und nirgends gespeichert.</p>
+    ${se.tts_engine === 'mock' ? '' : `<div class="zweispaltig">${host('MARA', 'f')}${host('JONAS', 'm')}</div>`}
 
-    <h3>Sprachausgabe</h3>
-    <fieldset><div class="dauer">
-      <label><input type="radio" class="kreuz" name="sys-tts" value="mlx_custom" ${se.tts_engine === 'mlx_custom' ? 'checked' : ''}><span>Qwen3-TTS auf diesem Rechner</span></label>
-      <label><input type="radio" class="kreuz" name="sys-tts" value="mock" ${se.tts_engine === 'mock' ? 'checked' : ''}><span>Testtöne statt Stimmen (simuliert, zum Ausprobieren ohne Wartezeit)</span></label>
+    <h3>Skript</h3>
+    <fieldset><legend>Zugang zu Claude Opus 5.5</legend><div class="dauer dauer--spalte">
+      <label><input type="radio" class="kreuz" name="sys-backend" value="api" ${se.llm_backend === 'api' ? 'checked' : ''}><span>Anthropic-API mit dem Schlüssel aus dem Schlüsselbund (${st.llm.api_key_found ? 'gefunden' : 'nicht gefunden'})</span></label>
+      <label><input type="radio" class="kreuz" name="sys-backend" value="cli" ${se.llm_backend === 'cli' ? 'checked' : ''}><span>Claude-Abo über die claude-CLI (${st.llm.cli_found ? 'gefunden' : 'nicht gefunden'})</span></label>
     </div></fieldset>
-    <p class="leise klein">Zuletzt gemessen: Rechenzeit ${String(st.tts_rtf).replace('.', ',')}-fache Audiodauer, Sprechtempo ${st.words_per_minute} Wörter pro Minute. Beide Werte passt die App nach jeder Sendung an.</p>
 
-    <h3>Speicherort</h3>
-    <p>${esc(st.data_dir)}<br><span class="leise klein">Jede Sendung hat dort einen eigenen Ordner mit der MP3, dem Skript als Markdown und allen Daten. Frei sind ${zahl(st.disk_free_gb)} GB.</span></p>`;
+    <details class="klappe"><summary>Schlüsselbund und Speicherort</summary>
+      <form data-form="schluessel">
+        <label class="feld"><span>Schlüsselbund-Eintrag mit dem Anthropic-Schlüssel</span><input type="text" id="sys-dienst" value="${esc(se.keychain_service)}"></label>
+        <label class="feld"><span>Schlüsselbund-Eintrag mit dem Alibaba-Schlüssel (Region Singapur)</span><input type="text" id="sys-dienst-cloud" value="${esc(se.dashscope_keychain_service)}"></label>
+        <button class="knopf" type="submit">Übernehmen</button>
+      </form>
+      <p class="leise klein" style="margin-top:14px">Die Schlüssel werden nur bei Bedarf gelesen und nirgends gespeichert.<br>
+        Sendungen liegen in ${esc(st.data_dir)}, je Sendung ein Ordner mit MP3 und Skript. Frei sind ${zahl(st.disk_free_gb)} GB.<br>
+        Zuletzt gemessen: Rechenzeit Cloud ${String(st.rtf.cloud).replace('.', ',')}-fach, lokal ${String(st.rtf.lokal).replace('.', ',')}-fach der Audiodauer.</p>
+    </details>`;
 }
 
 function zeichneProbe() {
@@ -516,10 +510,9 @@ const AKTION = {
     try { await api(`/api/contexts/${id}`, { method: 'DELETE' }); await ladeKontexte(); zeichne(); } catch (e) { fehler(e); }
   },
   generieren: async () => {
-    const backend = S.gen.backend || (S.settings && S.settings.llm_backend) || 'api';
     try {
       S.resultId = null;
-      const job = await api('/api/generate', { json: { context_ids: [...S.selected], topic: S.gen.topic, format: S.gen.format, minutes: S.gen.minutes, llm_backend: backend } });
+      const job = await api('/api/generate', { json: { context_ids: [...S.selected], topic: S.gen.topic, format: S.gen.format, minutes: S.gen.minutes } });
       beobachte(job);
       zeichne();
       $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -579,15 +572,16 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.wahl) { if (t.checked) S.selected.add(t.dataset.wahl); else S.selected.delete(t.dataset.wahl); zeichne(); }
   else if (t.name === 'format') S.gen.format = t.value;
-  else if (t.name === 'minutes') { S.gen.minutes = +t.value; $('#schaetzung').textContent = schaetzung(); }
-  else if (t.name === 'backend') S.gen.backend = t.value;
+  else if (t.name === 'minutes') { S.gen.minutes = +t.value; $('#stimmen-wahl').innerHTML = stimmenWahl(); }
+  else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value });
   else if (t.name === 'sys-backend') stelleEin({ llm_backend: t.value }, 'KI-Zugang umgestellt.');
-  else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, t.value === 'mock' ? 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' : 'Ab jetzt spricht Qwen3-TTS.');
-  else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { speaker: t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung mit dieser Stimme.`);
+  else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
+  else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { [t.dataset.feld]: t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung mit dieser Stimme.`);
   else if (t.id === 'datei-wahl') { ladeDateien(t.files); t.value = ''; }
 });
 
 document.addEventListener('input', (e) => { if (e.target.id === 'gen-topic') S.gen.topic = e.target.value; });
+document.addEventListener('toggle', (e) => { if (e.target.id === 'mehr') S.mehr = e.target.open; }, true);
 
 document.addEventListener('submit', async (e) => {
   const f = e.target.closest('[data-form]');
@@ -604,7 +598,7 @@ document.addEventListener('submit', async (e) => {
       const c = await api('/api/contexts/text', { json: { title: $('#text-titel').value, text: $('#text-inhalt').value } });
       S.selected.add(c.id); await ladeKontexte(); zeichne(); sag(`Gespeichert: ${c.title}`);
     } else if (f.dataset.form === 'schluessel') {
-      await stelleEin({ keychain_service: $('#sys-dienst').value.trim() }, 'Eintrag übernommen.'); zeichne();
+      await stelleEin({ keychain_service: $('#sys-dienst').value.trim(), dashscope_keychain_service: $('#sys-dienst-cloud').value.trim() }, 'Einträge übernommen.'); zeichne();
     }
   } catch (err) { fehler(err); }
   knopf.disabled = false;
@@ -642,7 +636,7 @@ async function hochfahren() {
   document.addEventListener('keydown', schluss, { once: true });
 
   const daten = Promise.all([ladeStatus(), ladeKontexte(), ladePodcasts(),
-    api('/api/formats').then((f) => { S.formats = f; }), api('/api/settings').then((s) => { S.settings = s; }),
+    api('/api/formats').then((f) => { S.formats = f; }), api('/api/settings').then((s) => { S.settings = s; }), api('/api/voices').then((v) => { S.voices = v; }),
     api('/api/jobs/active').then((j) => { if (j) beobachte(j); })]).catch(fehler);
 
   if (!ruhig) for (const z of zeilen) { if (weg) break; text.textContent += z + '\n'; await new Promise((r) => setTimeout(r, 150)); }

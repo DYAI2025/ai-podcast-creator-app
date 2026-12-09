@@ -9,6 +9,7 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = APP_DIR / "web"
+VOICES_DIR = APP_DIR / "voices"
 DATA_DIR = Path(os.environ.get("PODCREATOR_DATA", APP_DIR / "library")).expanduser()
 CONTEXT_DIR = DATA_DIR / "contexts"
 PODCAST_DIR = DATA_DIR / "podcasts"
@@ -23,26 +24,56 @@ DEFAULTS: dict = {
     "llm_model": "claude-opus-5-5",
     "llm_effort": "medium",
     "keychain_service": "destill-anthropic-api-key",
-    "tts_engine": "mlx_custom",  # "mlx_custom" = Qwen3-TTS lokal, "mock" = Testtöne (SIMULIERT)
+    # "dashscope" = Qwen-TTS über Alibaba Cloud (in Sekunden fertig)
+    # "mlx_clone" = Qwen3-TTS lokal mit den entworfenen deutschen Stimmen aus voices/ (nichts verlässt den Rechner, langsam)
+    # "mlx_custom" = Qwen3-TTS lokal mit den mitgelieferten Stimmen (auf Deutsch mit starkem Akzent), "mock" = Testtöne (SIMULIERT)
+    "tts_engine": "dashscope",
     "tts_model": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit",
+    "tts_model_clone": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit",
     "tts_language": "German",
+    "dashscope_keychain_service": "destill-dashscope-sg-api-key",
+    "dashscope_host": "https://dashscope-intl.aliyuncs.com",
+    # Sprechtempo und Rechenzeit je Audiosekunde, getrennt nach lokal und Cloud; die App führt beides nach jeder Sendung nach
     "words_per_minute": 140,
-    "tts_rtf": 4.7,  # Rechenzeit je Audiosekunde, gemessen auf dem M1 am 09.12.2026; wird nach jeder Folge nachgeführt
+    "words_per_minute_cloud": 150,
+    "tts_rtf": 6.0,
+    "tts_rtf_cloud": 0.4,
     "mp3_bitrate": "128k",
     "max_context_chars": 300000,
     "hosts": {
         "MARA": {
             "name": "Mara",
             "speaker": "serena",
+            "cloud_voice": "longanlingxin",
+            "local_voice": "mara",
             "persona": "Warm, bright, engaging female podcast host. Natural, lively conversational delivery with a smile in the voice.",
+            "persona_de": "Warme, lebendige Podcast-Moderatorin im lockeren Gespräch, mit einem Lächeln in der Stimme.",
         },
         "JONAS": {
             "name": "Jonas",
             "speaker": "ryan",
+            "cloud_voice": "xunanchuan",
+            "local_voice": "jonas",
             "persona": "Friendly, curious male podcast host. Relaxed, natural conversational delivery with dry humor.",
+            "persona_de": "Freundlicher, neugieriger Podcast-Moderator mit trockenem Humor, entspanntes Gesprächstempo.",
         },
     },
 }
+
+
+def is_cloud(settings: dict) -> bool:
+    return settings.get("tts_engine") == "dashscope"
+
+
+def tempo(settings: dict) -> int:
+    """Wörter pro Minute der gerade gewählten Sprachausgabe."""
+    return int(settings.get("words_per_minute_cloud" if is_cloud(settings) else "words_per_minute", 140))
+
+
+def rtf(settings: dict) -> float:
+    """Rechenzeit je Audiosekunde der gerade gewählten Sprachausgabe."""
+    return float(settings.get("tts_rtf_cloud" if is_cloud(settings) else "tts_rtf", 6.0))
+
 
 _lock = threading.Lock()
 
