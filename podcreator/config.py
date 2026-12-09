@@ -45,7 +45,7 @@ DEFAULTS: dict = {
             "name": "Mara",
             "speaker": "serena",
             "cloud_voice": "longanlingxin",
-            "cloud_rate": 0.9,  # Sprechtempo in der Cloud, 1.0 ist das Tempo der Stimme selbst
+            "cloud_rate": 1.0,  # Sprechtempo in der Cloud, 1.0 ist das Tempo der Stimme selbst
             "local_voice": "mara",
             "persona": "Warm, bright, engaging female podcast host. Natural, lively conversational delivery with a smile in the voice.",
             "persona_de": "Podcast-Moderatorin im ruhigen, natürlichen Gespräch unter Freunden, warm und unaufgeregt.",
@@ -57,7 +57,7 @@ DEFAULTS: dict = {
             "cloud_rate": 1.0,
             "local_voice": "jonas",
             "persona": "Friendly, curious male podcast host. Relaxed, natural conversational delivery with dry humor.",
-            "persona_de": "Podcast-Moderator im ruhigen, natürlichen Gespräch unter Freunden, neugierig, trockener Humor.",
+            "persona_de": "Podcast-Moderator im ruhigen, natürlichen Gespräch unter Freunden, neugierig, trockener Humor, entspanntes Gesprächstempo.",
         },
     },
 }

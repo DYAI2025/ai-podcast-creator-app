@@ -72,7 +72,7 @@ def test_json_aus_antwort_mit_drumherum():
 
 def test_durchlauf_ueber_die_api(monkeypatch):
     monkeypatch.setattr(llm, "complete", fake_complete)
-    config.save_settings({"tts_engine": "mock", "hosts": {"JONAS": {"cloud_voice": "xunanchuan"}}})
+    config.save_settings({"tts_engine": "mock", "hosts": {"MARA": {"cloud_rate": 1.0}, "JONAS": {"cloud_voice": "xunanchuan"}}})
     c = TestClient(app, base_url="http://127.0.0.1:8765")
 
     r = c.post("/api/contexts/files", files=[("files", ("bodensee.txt", SOURCE.encode(), "text/plain")), ("files", ("bild.png", b"x", "image/png"))])
@@ -174,7 +174,7 @@ def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     monkeypatch.setattr(cloud_tts, "_get_bytes", fake_get)
     monkeypatch.setattr(cloud_tts.keychain, "read", lambda service: "geheim")
     monkeypatch.setattr(llm, "complete", fake_complete)
-    config.save_settings({"tts_engine": "dashscope", "hosts": {"JONAS": {"cloud_voice": "lenn"}}})  # Lenn läuft über ein anderes Modell ohne Regie
+    config.save_settings({"tts_engine": "dashscope", "hosts": {"MARA": {"cloud_rate": 0.9}, "JONAS": {"cloud_voice": "lenn"}}})  # Lenn läuft über ein anderes Modell ohne Regie
     c = TestClient(app, base_url="http://127.0.0.1:8765")
     ctx_id = c.post("/api/contexts/text", json={"title": "See", "text": SOURCE}).json()["id"]
     job = c.post("/api/generate", json={"context_ids": [ctx_id], "format": "kritisch", "minutes": 1}).json()
@@ -196,4 +196,4 @@ def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     assert mara and all(b["input"]["voice"] == "longanlingxin_v3.1" and b["input"]["language_hints"] == ["de"] and b["input"]["instruction"].startswith("Podcast-Moderatorin im ruhigen") and b["input"]["rate"] == 0.9 for b in mara)
     assert lenn and all("instruction" not in b["input"] and b["input"]["language_type"] == "German" for b in lenn)
     assert "geheim" not in (config.PODCAST_DIR / ep["id"] / "episode.json").read_text("utf-8")
-    config.save_settings({"tts_engine": "mock", "hosts": {"JONAS": {"cloud_voice": "xunanchuan"}}})
+    config.save_settings({"tts_engine": "mock", "hosts": {"MARA": {"cloud_rate": 1.0}, "JONAS": {"cloud_voice": "xunanchuan"}}})
