@@ -71,7 +71,9 @@ touch "$ZIEL"
 if [ $VERTEILBAR = 1 ]; then
   ZIP="$ZIELORDNER/Podcast-Terminal-$VERSION-mac-arm64.zip"
   rm -f "$ZIP"
-  ditto -c -k --keepParent "$ZIEL" "$ZIP"
+  # Ohne Zusatzattribute packen: Sonst legt ditto zu jeder Datei eine "._"-Begleitdatei ins Archiv,
+  # die beim Entpacken mit unzip in der App landet und deren Signatur ungültig macht.
+  ditto -c -k --norsrc --noextattr --noqtn --keepParent "$ZIEL" "$ZIP"
   echo "Eigenständige Fassung: $ZIEL"
   echo "Zum Weitergeben:       $ZIP ($(du -h "$ZIP" | cut -f1 | tr -d ' '))"
 else
