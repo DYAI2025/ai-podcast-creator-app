@@ -1,0 +1,285 @@
+"""Lokaler Webserver: liefert die Oberfläche und die API. Lauscht nur auf 127.0.0.1."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import __version__, audio, config, ingest, jobs, library, llm, prompts, tts
+
+app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
+_LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    """Nur Aufrufe von der eigenen Oberfläche: schützt vor fremden Webseiten, die den lokalen Port ansprechen."""
+    host = request.headers.get("host", "")
+    origin = request.headers.get("origin")
+    if not _LOCAL.match(host) or (origin and not _LOCAL.match(origin.split("://", 1)[-1])):
+        return JSONResponse({"detail": "Nur lokale Aufrufe erlaubt."}, status_code=403)
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+def _tts_model_cached(model_id: str) -> bool:
+    hub = os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub")
+    snap = Path(hub) / ("models--" + model_id.replace("/", "--")) / "snapshots"
+    return snap.exists() and any(snap.glob("*/model.safetensors"))
+
+
+@app.get("/api/status")
+def status():
+    s = config.load_settings()
+    config.ensure_dirs()
+    return {
+        "version": __version__,
+        "data_dir": str(config.DATA_DIR),
+        "disk_free_gb": round(shutil.disk_usage(config.DATA_DIR).free / 1e9, 1),
+        "ffmpeg": bool(audio.ffmpeg_path()),
+        "llm": llm.status(s),
+        "tts": {
+            "engine": s["tts_engine"],
+            "model": s["tts_model"],
+            "model_cached": s["tts_engine"] == "mock" or _tts_model_cached(s["tts_model"]),
+            **tts.worker_state(),
+        },
+        "words_per_minute": s["words_per_minute"],
+        "tts_rtf": s["tts_rtf"],
+    }
+
+
+@app.get("/api/formats")
+def formats():
+    return [{"id": k, "label": v["label"], "kurz": v["kurz"]} for k, v in prompts.FORMATS.items()]
+
+
+# ---------- Kontexte ----------
+
+@app.get("/api/contexts")
+def contexts():
+    return ingest.list_contexts()
+
+
+@app.post("/api/contexts/files")
+async def upload(files: list[UploadFile] = File(...)):
+    added, errors = [], []
+    for f in files:
+        try:
+            added.append(ingest.add_file(f.filename or "datei", await f.read()))
+        except ingest.IngestError as exc:
+            errors.append(str(exc))
+    return {"added": added, "errors": errors}
+
+
+class YoutubeIn(BaseModel):
+    url: str
+
+
+@app.post("/api/contexts/youtube")
+def add_youtube(body: YoutubeIn):
+    try:
+        return ingest.add_youtube(body.url)
+    except ingest.IngestError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class TextIn(BaseModel):
+    title: str = ""
+    text: str
+
+
+@app.post("/api/contexts/text")
+def add_text(body: TextIn):
+    try:
+        return ingest.add_text(body.title, body.text)
+    except ingest.IngestError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/contexts/{ctx_id}")
+def context(ctx_id: str):
+    ctx = ingest.get_context(ctx_id)
+    if not ctx:
+        raise HTTPException(404, "Kontext nicht gefunden.")
+    return {**{k: v for k, v in ctx.items() if k != "text"}, "preview": ctx["text"][:2500]}
+
+
+@app.delete("/api/contexts/{ctx_id}")
+def delete_context(ctx_id: str):
+    if not ingest.delete_context(ctx_id):
+        raise HTTPException(404, "Kontext nicht gefunden.")
+    return {"ok": True}
+
+
+# ---------- Aufträge ----------
+
+class GenerateIn(BaseModel):
+    context_ids: list[str] = []
+    topic: str = ""
+    format: str
+    minutes: int = 5
+    llm_backend: str | None = None
+
+
+def _busy_check():
+    a = jobs.active()
+    if a:
+        raise HTTPException(409, "Es läuft schon ein Auftrag. Bitte warten oder ihn abbrechen.")
+
+
+@app.post("/api/generate")
+def generate(body: GenerateIn):
+    if body.format not in prompts.FORMATS:
+        raise HTTPException(422, "Unbekanntes Format.")
+    if not 1 <= body.minutes <= 30:
+        raise HTTPException(422, "Die Zieldauer muss zwischen 1 und 30 Minuten liegen.")
+    if not body.context_ids and not body.topic.strip():
+        raise HTTPException(422, "Wähle mindestens einen Kontext oder gib ein Thema ein.")
+    _busy_check()
+    return jobs.submit("generieren", body.model_dump()).view()
+
+
+@app.get("/api/jobs/active")
+def job_active():
+    a = jobs.active()
+    return a.view() if a else None
+
+
+@app.get("/api/jobs/{job_id}")
+def job(job_id: str):
+    j = jobs.get(job_id)
+    if not j:
+        raise HTTPException(404, "Auftrag nicht gefunden.")
+    return j.view()
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def job_cancel(job_id: str):
+    return {"ok": jobs.cancel(job_id)}
+
+
+# ---------- Podcasts ----------
+
+def _episode(ep_id: str) -> dict:
+    try:
+        return library.load(ep_id)
+    except KeyError:
+        raise HTTPException(404, "Podcast nicht gefunden.") from None
+
+
+@app.get("/api/podcasts")
+def podcasts():
+    return library.list_all()
+
+
+@app.get("/api/podcasts/{ep_id}")
+def podcast(ep_id: str):
+    ep = _episode(ep_id)
+    return {**ep, "summary": library.summary(ep), "ordner": str(library.ep_dir(ep_id))}
+
+
+class SaveIn(BaseModel):
+    title: str | None = None
+
+
+@app.post("/api/podcasts/{ep_id}/save")
+def podcast_save(ep_id: str, body: SaveIn):
+    _episode(ep_id)
+    return library.summary(library.save(ep_id, body.title))
+
+
+@app.post("/api/podcasts/{ep_id}/render")
+def podcast_render(ep_id: str):
+    _episode(ep_id)
+    _busy_check()
+    return jobs.submit("vertonen", {"episode_id": ep_id}).view()
+
+
+@app.delete("/api/podcasts/{ep_id}")
+def podcast_delete(ep_id: str):
+    _episode(ep_id)
+    a = jobs.active()
+    if a and a.result.get("episode_id") == ep_id:
+        raise HTTPException(409, "Dieser Podcast wird gerade bearbeitet.")
+    library.delete(ep_id)
+    return {"ok": True}
+
+
+@app.get("/api/podcasts/{ep_id}/audio")
+def podcast_audio(ep_id: str):
+    path = library.audio_path(_episode(ep_id))
+    if not path:
+        raise HTTPException(404, "Zu diesem Podcast gibt es noch keine Audiodatei.")
+    return FileResponse(path, media_type="audio/mpeg", filename=path.name, content_disposition_type="inline")
+
+
+@app.post("/api/podcasts/{ep_id}/reveal")
+def podcast_reveal(ep_id: str):
+    ep = _episode(ep_id)
+    target = library.audio_path(ep) or library.ep_dir(ep_id)
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-R", str(target)], check=False)
+    return {"path": str(target)}
+
+
+# ---------- Einstellungen und Stimmen ----------
+
+@app.get("/api/settings")
+def settings_get():
+    return config.load_settings()
+
+
+@app.post("/api/settings")
+def settings_post(body: dict):
+    for key in ("MARA", "JONAS"):
+        sp = ((body.get("hosts") or {}).get(key) or {}).get("speaker")
+        if sp is not None and not re.fullmatch(r"[a-z_]{2,20}", str(sp)):
+            raise HTTPException(422, "Ungültiger Sprechername.")
+    if body.get("llm_backend") not in (None, "api", "cli"):
+        raise HTTPException(422, "Unbekannter KI-Zugang.")
+    if body.get("tts_engine") not in (None, "mlx_custom", "mock"):
+        raise HTTPException(422, "Unbekannte Sprach-Engine.")
+    return config.save_settings(body)
+
+
+class SampleIn(BaseModel):
+    host: str
+
+
+@app.post("/api/voices/sample")
+def voice_sample(body: SampleIn):
+    if body.host not in ("MARA", "JONAS"):
+        raise HTTPException(422, "Unbekannter Host.")
+    _busy_check()
+    return jobs.submit("stimmprobe", {"host": body.host}).view()
+
+
+@app.get("/api/voices/sample/{name}")
+def voice_sample_file(name: str):
+    if not re.fullmatch(r"[a-z0-9_]+\.wav", name):
+        raise HTTPException(404, "Nicht gefunden.")
+    path = config.DATA_DIR / "stimmproben" / name
+    if not path.exists():
+        raise HTTPException(404, "Nicht gefunden.")
+    return FileResponse(path, media_type="audio/wav")
+
+
+# ---------- Oberfläche ----------
+
+@app.get("/")
+def index():
+    return FileResponse(config.WEB_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=str(config.WEB_DIR)), name="static")

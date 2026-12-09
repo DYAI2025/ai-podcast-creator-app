@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podcast-Terminal</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23100b05'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ffb000' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23ffb000'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<div class="boot" id="boot" aria-hidden="true"><pre id="boot-text"></pre></div>
+
+<div class="gehaeuse">
+  <header class="schild">
+    <div class="schild__platte">
+      <h1 class="schild__name">Podcast-Terminal</h1>
+      <p class="schild__zeile">Zwei Stimmen, ein Thema, eine Sendung. Alles auf diesem Rechner.</p>
+    </div>
+    <div class="schild__uhr" id="uhr" aria-hidden="true"></div>
+  </header>
+
+  <nav class="tasten" aria-label="Bereiche">
+    <button class="taste" data-view="kontext"><kbd>1</kbd><span>Kontext</span></button>
+    <button class="taste" data-view="generator"><kbd>2</kbd><span>Generator</span></button>
+    <button class="taste" data-view="archiv"><kbd>3</kbd><span>Archiv</span></button>
+    <button class="taste" data-view="player"><kbd>4</kbd><span>Player</span></button>
+    <button class="taste" data-view="system"><kbd>5</kbd><span>System</span></button>
+    <div class="tasten__band" aria-hidden="true"></div>
+  </nav>
+
+  <main class="roehre">
+    <div class="roehre__glas">
+      <section class="schirm" id="view" tabindex="-1"></section>
+    </div>
+  </main>
+
+  <footer class="lampen" id="lampen" aria-live="polite"></footer>
+</div>
+
+<div class="dialog" id="dialog" hidden role="dialog" aria-modal="true" aria-labelledby="dialog-titel">
+  <div class="dialog__kasten">
+    <h2 id="dialog-titel"></h2>
+    <div id="dialog-text" class="dialog__text"></div>
+    <div class="dialog__knoepfe" id="dialog-knoepfe"></div>
+  </div>
+</div>
+
+<div class="meldung" id="meldung" role="status" aria-live="polite" hidden></div>
+
+<audio id="audio" preload="metadata"></audio>
+<audio id="probe" preload="none"></audio>
+<input type="file" id="datei-wahl" multiple accept=".txt,.md,.markdown,.pdf" hidden>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

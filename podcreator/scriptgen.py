@@ -1,0 +1,205 @@
+"""Vom Kontext zum Skript: Faktenbasis und Storyboard, maschinelle Belegprüfung, dann das Gespräch."""
+from __future__ import annotations
+
+import re
+from typing import Callable
+
+from . import llm, prompts
+
+SPEAKERS = ("MARA", "JONAS")
+Log = Callable[[str], None]
+
+
+def _tokens(s: str) -> str:
+    return " ".join(re.findall(r"\w+", (s or "").lower()))
+
+
+def check_facts(facts: list[dict], contexts: list[dict]) -> list[dict]:
+    """Prüft für jeden Fakt, ob sein Zitat wörtlich im Kontext steht.
+
+    Verglichen werden die Wortfolgen ohne Satzzeichen und Groß-/Kleinschreibung.
+    Ergebnis je Fakt im Feld "beleg": belegt | nicht_gefunden | zu_kurz | modell.
+    """
+    haystacks = {f"K{i}": f" {_tokens(c['text'])} " for i, c in enumerate(contexts, 1)}
+    out = []
+    for n, fact in enumerate(facts, 1):
+        f = dict(fact)
+        f["id"] = str(f.get("id") or f"F{n}")
+        f["aussage"] = str(f.get("aussage") or "").strip()
+        quote = _tokens(str(f.get("zitat") or ""))
+        src = str(f.get("quelle") or "").upper()
+        if not contexts or src == "MODELL":
+            f["quelle"], f["beleg"] = "MODELL", "modell"
+        elif len(quote.split()) < 5:
+            f["beleg"] = "zu_kurz"
+        elif src in haystacks and f" {quote} " in haystacks[src]:
+            f["quelle"], f["beleg"] = src, "belegt"
+        else:
+            hit = next((k for k, h in haystacks.items() if f" {quote} " in h), None)
+            if hit:
+                f["quelle"], f["beleg"] = hit, "belegt"
+            else:
+                f["beleg"] = "nicht_gefunden"
+        if f["aussage"]:
+            out.append(f)
+    return out
+
+
+def _clean_line(text: str) -> str:
+    t = re.sub(r"\[[^\]]*\]", " ", str(text or ""))
+    t = re.sub(r"[*_#`]+", "", t)
+    t = t.replace("…", "...")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
+    turns = []
+    for t in raw_turns or []:
+        if not isinstance(t, dict):
+            continue
+        sp = str(t.get("sprecher") or "").strip().upper()
+        if sp not in SPEAKERS:
+            continue
+        text = _clean_line(t.get("text"))
+        if not text:
+            continue
+        try:
+            beat = int(t.get("beat") or 0)
+        except (TypeError, ValueError):
+            beat = 0
+        turns.append(
+            {
+                "sprecher": sp,
+                "text": text,
+                "regie": _clean_line(t.get("regie"))[:120],
+                "beat": beat,
+                "fakten": [str(x) for x in (t.get("fakten") or []) if str(x) in valid_fact_ids],
+            }
+        )
+    return turns
+
+
+def _budget_contexts(contexts: list[dict], max_chars: int, log: Log) -> list[dict]:
+    total = sum(len(c["text"]) for c in contexts)
+    if total <= max_chars:
+        return contexts
+    ratio = max_chars / total
+    log(f"Kontext hat {total:,} Zeichen, Grenze sind {max_chars:,}. Jeder Kontext wird auf {ratio:.0%} gekürzt.".replace(",", "."))
+    return [{**c, "text": c["text"][: int(len(c["text"]) * ratio)]} for c in contexts]
+
+
+def _ask_json(system: str, user: str, max_tokens: int, settings: dict, log: Log, what: str, on_chars=None) -> tuple[dict, dict]:
+    usage = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    last_err: Exception | None = None
+    for attempt in (1, 2):
+        res = llm.complete(system, user, max_tokens, settings, on_chars)
+        for k in usage:
+            usage[k] += res.get(k, 0)
+        try:
+            return llm.parse_json(res["text"]), usage
+        except llm.LLMError as exc:
+            last_err = exc
+            log(f"{what}: Antwort war kein gültiges JSON, Versuch {attempt} von 2.")
+    raise llm.LLMError(f"{what}: {last_err}")
+
+
+def make_script(
+    contexts: list[dict],
+    topic: str,
+    fmt: str,
+    minutes: int,
+    settings: dict,
+    log: Log,
+    progress: Callable[[str, float], None],
+) -> dict:
+    if fmt not in prompts.FORMATS:
+        raise ValueError(f"Unbekanntes Format: {fmt}")
+    if not contexts and not topic.strip():
+        raise ValueError("Ohne Kontext braucht es mindestens ein Thema.")
+    wpm = int(settings.get("words_per_minute", 150))
+    words = minutes * wpm
+    contexts = _budget_contexts(contexts, int(settings.get("max_context_chars", 300000)), log)
+    usage_total = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+
+    # 1) Faktenbasis und Storyboard
+    progress("storyboard", 0.0)
+    log(f"Storyboard: {settings.get('llm_model')} über {'Claude-Abo' if settings.get('llm_backend') == 'cli' else 'Anthropic-API'}, Effort {settings.get('llm_effort')}.")
+    board, usage = _ask_json(
+        prompts.SYSTEM,
+        prompts.storyboard_prompt(contexts, topic, fmt, minutes, words),
+        16000,
+        settings,
+        log,
+        "Storyboard",
+        lambda n: progress("storyboard", min(0.95, n / 9000)),
+    )
+    for k in usage_total:
+        usage_total[k] += usage[k]
+    if not isinstance(board.get("beats"), list) or not board["beats"]:
+        raise llm.LLMError("Das Storyboard enthält keine Beats.")
+
+    # 2) Belegprüfung: nur auffindbare Zitate tragen die Folge
+    progress("pruefung", 0.0)
+    facts = check_facts(board.get("fakten") or [], contexts)
+    ok = [f for f in facts if f["beleg"] in ("belegt", "modell")]
+    dropped = [f for f in facts if f["beleg"] not in ("belegt", "modell")]
+    if contexts:
+        log(f"Belegprüfung: {len(ok)} von {len(facts)} Fakten wörtlich im Kontext gefunden, {len(dropped)} gestrichen.")
+        if facts and len(ok) < 0.5 * len(facts):
+            log("Achtung: Mehr als die Hälfte der Fakten war nicht belegbar. Die Folge wird dünner als geplant.")
+        if not ok:
+            raise llm.LLMError("Kein einziger Fakt ließ sich im Kontext belegen. Die Folge wird nicht geschrieben.")
+    else:
+        log(f"Ohne Kontext: {len(ok)} Aussagen aus dem Modellwissen, nicht belegt.")
+    ok_ids = {f["id"] for f in ok}
+    for beat in board["beats"]:
+        beat["fakten"] = [x for x in (beat.get("fakten") or []) if str(x) in ok_ids]
+    progress("pruefung", 1.0)
+
+    # 3) Gespräch
+    progress("skript", 0.0)
+    script, usage = _ask_json(
+        prompts.SYSTEM,
+        prompts.script_prompt(board, ok, fmt, minutes, words, bool(contexts)),
+        min(64000, 10000 + words * 4),
+        settings,
+        log,
+        "Skript",
+        lambda n: progress("skript", min(0.97, n / max(1, words * 9))),
+    )
+    for k in usage_total:
+        usage_total[k] += usage[k]
+    turns = clean_turns(script.get("turns"), ok_ids)
+    if len(turns) < 6:
+        raise llm.LLMError("Das Skript enthält zu wenige Redebeiträge.")
+    n_words = sum(len(t["text"].split()) for t in turns)
+    log(f"Skript: {len(turns)} Beiträge, {n_words} Wörter (Ziel {words}).")
+    used = {x for t in turns for x in t["fakten"]}
+    progress("skript", 1.0)
+
+    return {
+        "titel": str(board.get("titel") or topic or "Ohne Titel").strip()[:120],
+        "kernfrage": str(board.get("kernfrage") or "").strip(),
+        "beschreibung": str(board.get("beschreibung") or "").strip(),
+        "positionen": board.get("positionen") if fmt == "kontrovers" else None,
+        "beats": board["beats"],
+        "offene_punkte": [str(p) for p in (board.get("offene_punkte") or [])],
+        "fakten": facts,
+        "turns": turns,
+        "pruefung": {
+            "mit_kontext": bool(contexts),
+            "fakten_gesamt": len(facts),
+            "fakten_belegt": sum(1 for f in facts if f["beleg"] == "belegt"),
+            "fakten_gestrichen": len(dropped),
+            "fakten_im_skript": len(used),
+            "woerter": n_words,
+            "ziel_woerter": words,
+        },
+        "llm": {
+            "backend": settings.get("llm_backend"),
+            "model": settings.get("llm_model"),
+            "effort": settings.get("llm_effort"),
+            **usage_total,
+            "cost_usd": round(usage_total["cost_usd"], 4),
+        },
+    }

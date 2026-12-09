@@ -1,0 +1,204 @@
+"""Aufträge laufen nacheinander in einem Hintergrund-Thread; die Oberfläche fragt den Stand ab."""
+from __future__ import annotations
+
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+
+from . import config, ingest, library, llm, render, scriptgen, tts
+
+# Anteil jeder Stufe am Gesamtfortschritt einer Generierung
+WEIGHTS = {"kontext": 0.01, "storyboard": 0.08, "pruefung": 0.01, "skript": 0.10, "stimmen": 0.78, "schnitt": 0.02}
+STAGES = list(WEIGHTS)
+STAGE_LABEL = {
+    "kontext": "Kontext lesen",
+    "storyboard": "Fakten und Storyboard",
+    "pruefung": "Belege prüfen",
+    "skript": "Gespräch schreiben",
+    "stimmen": "Stimmen sprechen",
+    "schnitt": "Schneiden und kodieren",
+}
+
+
+class Job:
+    def __init__(self, kind: str, params: dict):
+        self.id = uuid.uuid4().hex[:10]
+        self.kind = kind
+        self.params = params
+        self.status = "wartet"  # wartet | laeuft | fertig | fehler | abgebrochen
+        self.stage = ""
+        self.stage_progress = 0.0
+        self.eta_s: float | None = None
+        self.log: list[dict] = []
+        self.result: dict = {}
+        self.error = ""
+        self.created = time.time()
+        self.started: float | None = None
+        self.finished: float | None = None
+        self.cancel = threading.Event()
+
+    def say(self, msg: str) -> None:
+        self.log.append({"t": time.strftime("%H:%M:%S"), "msg": msg})
+
+    def set(self, stage: str, frac: float, eta: float | None = None) -> None:
+        self.stage, self.stage_progress, self.eta_s = stage, max(0.0, min(1.0, frac)), eta
+
+    def overall(self) -> float:
+        if self.status == "fertig":
+            return 1.0
+        stages = STAGES if self.kind == "generieren" else ["stimmen", "schnitt"]
+        total = sum(WEIGHTS[s] for s in stages)
+        done = 0.0
+        for s in stages:
+            if s == self.stage:
+                done += WEIGHTS[s] * self.stage_progress
+                break
+            done += WEIGHTS[s]
+        return done / total if self.stage in stages else 0.0
+
+    def view(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "status": self.status,
+            "stage": self.stage,
+            "stage_label": STAGE_LABEL.get(self.stage, self.stage),
+            "stage_progress": round(self.stage_progress, 3),
+            "progress": round(self.overall(), 3),
+            "eta_s": round(self.eta_s) if self.eta_s is not None else None,
+            "elapsed_s": round((self.finished or time.time()) - self.started) if self.started else 0,
+            "log": self.log[-200:],
+            "result": self.result,
+            "error": self.error,
+            "params": {k: v for k, v in self.params.items() if k in ("topic", "format", "minutes", "episode_id", "host")},
+        }
+
+
+_jobs: dict[str, Job] = {}
+_queue: "queue.Queue[Job]" = queue.Queue()
+_current: Job | None = None
+_thread: threading.Thread | None = None
+_lock = threading.Lock()
+
+
+def submit(kind: str, params: dict) -> Job:
+    global _thread
+    job = Job(kind, params)
+    with _lock:
+        _jobs[job.id] = job
+        for old in sorted(_jobs.values(), key=lambda j: j.created)[:-30]:  # nur die letzten 30 behalten
+            if old.status not in ("wartet", "laeuft"):
+                _jobs.pop(old.id, None)
+        if not _thread or not _thread.is_alive():
+            _thread = threading.Thread(target=_loop, daemon=True)
+            _thread.start()
+    _queue.put(job)
+    return job
+
+
+def get(job_id: str) -> Job | None:
+    return _jobs.get(job_id)
+
+
+def active() -> Job | None:
+    """Der laufende oder nächste wartende Auftrag, damit die Oberfläche nach einem Neuladen wieder andocken kann."""
+    if _current and _current.status == "laeuft":
+        return _current
+    waiting = [j for j in _jobs.values() if j.status == "wartet"]
+    return min(waiting, key=lambda j: j.created) if waiting else None
+
+
+def cancel(job_id: str) -> bool:
+    job = _jobs.get(job_id)
+    if not job or job.status not in ("wartet", "laeuft"):
+        return False
+    job.cancel.set()
+    if job.status == "laeuft" and job.stage == "stimmen":
+        tts.kill_worker()
+    return True
+
+
+def _loop() -> None:
+    global _current
+    while True:
+        job = _queue.get()
+        if job.cancel.is_set():
+            job.status, job.finished = "abgebrochen", time.time()
+            continue
+        _current = job
+        job.status, job.started = "laeuft", time.time()
+        try:
+            _run(job)
+            job.status = "fertig"
+        except render.Cancelled:
+            job.status = "abgebrochen"
+            job.say("Abgebrochen. Bereits gesprochene Zeilen bleiben erhalten und werden beim nächsten Vertonen übernommen.")
+        except (llm.LLMError, tts.TTSError, ingest.IngestError, ValueError) as exc:
+            job.status, job.error = "fehler", str(exc)
+            job.say(f"Fehler: {exc}")
+        except Exception as exc:  # unerwartet: Meldung zeigen, Details ins Log
+            job.status, job.error = "fehler", f"{type(exc).__name__}: {exc}"
+            job.say(f"Unerwarteter Fehler: {type(exc).__name__}: {exc}")
+            try:
+                with open(config.DATA_DIR / "fehler.log", "a", encoding="utf-8") as f:
+                    f.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} Auftrag {job.kind}\n{traceback.format_exc()}")
+            except OSError:
+                pass
+        finally:
+            if job.cancel.is_set() and job.status == "laeuft":
+                job.status = "abgebrochen"
+            job.finished = time.time()
+            _current = None
+
+
+def _run(job: Job) -> None:
+    # Lange Aufträge sollen nicht am Leerlauf-Ruhezustand scheitern (nur macOS; ein erzwungener Ruhezustand pausiert den Auftrag nur).
+    awake = None
+    if sys.platform == "darwin" and shutil.which("caffeinate"):
+        awake = subprocess.Popen(["caffeinate", "-i"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        _run_job(job)
+    finally:
+        if awake:
+            awake.terminate()
+
+
+def _run_job(job: Job) -> None:
+    settings = config.load_settings()
+    p = job.params
+    if p.get("llm_backend") in ("api", "cli"):
+        settings["llm_backend"] = p["llm_backend"]
+
+    if job.kind == "stimmprobe":
+        job.set("stimmen", 0.1)
+        job.result = {"sample": render.sample(p["host"], settings, job.say)}
+        return
+
+    if job.kind == "generieren":
+        job.set("kontext", 0.0)
+        contexts = []
+        for cid in p.get("context_ids", []):
+            ctx = ingest.get_context(cid)
+            if ctx:
+                contexts.append(ctx)
+        job.say(f"{len(contexts)} Kontexte, zusammen {sum(c['words'] for c in contexts)} Wörter." if contexts else "Kein Kontext gewählt: Die Folge entsteht aus dem Modellwissen und wird als unbelegt markiert.")
+        script = scriptgen.make_script(contexts, p.get("topic", ""), p["format"], int(p["minutes"]), settings, job.say, lambda s, f: job.set(s, f))
+        if job.cancel.is_set():
+            raise render.Cancelled()
+        ep = library.create(script, contexts, p.get("topic", ""), p["format"], int(p["minutes"]))
+        job.result = {"episode_id": ep["id"]}
+        cost = script["llm"].get("cost_usd") or 0
+        job.say(f"Skript gespeichert: „{ep['titel']}“." + (f" API-Kosten rund {cost:.2f} US-Dollar.".replace(".", ",", 1) if cost else ""))
+        ep_id = ep["id"]
+    else:  # vertonen
+        ep_id = p["episode_id"]
+        job.result = {"episode_id": ep_id}
+
+    if settings.get("tts_engine") == "mock":
+        job.say("Hinweis: Die Stimmen sind SIMULIERT (Testtöne). Unter System auf Qwen3-TTS umstellen.")
+    render.render(ep_id, settings, job.say, lambda s, f, eta=None: job.set(s, f, eta), job.cancel.is_set)

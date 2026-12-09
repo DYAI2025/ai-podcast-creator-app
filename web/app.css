@@ -1,0 +1,304 @@
+/* Podcast-Terminal: geborgenes Sendepult mit Bernstein-Röhre.
+   Eine Farbe trägt alles. Zustände zeigen sich über Helligkeit, Umkehrung, Form und Text, nie nur über den Farbton. */
+
+@font-face { font-family: "VT323"; src: url("/static/fonts/vt323-latin-400-normal.woff2") format("woff2"); font-display: swap; unicode-range: U+0000-00FF, U+2010-2027, U+20AC; }
+@font-face { font-family: "VT323"; src: url("/static/fonts/vt323-latin-ext-400-normal.woff2") format("woff2"); font-display: swap; unicode-range: U+0100-024F, U+1E00-1EFF; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; src: url("/static/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; src: url("/static/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 600; src: url("/static/fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2"); font-display: swap; }
+
+:root {
+  --russ: #100b05;
+  --bunker: #1c150b;
+  --stahl: #2b2721;
+  --stahl-hell: #454036;
+  --rost: #7d4a20;
+  --bernstein: #ffb000;
+  --glut: #ffdf9c;
+  --asche: #bd8f30;
+  --linie: #5f4614;
+  --text: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --anzeige: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+  --glimmen: 0 0 7px rgba(255, 176, 0, .42);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: #0a0806;
+  color: var(--bernstein);
+  font: 400 15px/1.55 var(--text);
+  overflow: hidden;
+}
+[hidden] { display: none !important; }
+
+/* ---------- Gehäuse ---------- */
+.gehaeuse {
+  height: 100vh;
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "schild schild" "tasten roehre" "lampen lampen";
+  gap: 14px;
+  padding: 14px 18px 12px;
+  background:
+    radial-gradient(900px 380px at 88% -8%, rgba(125, 74, 32, .34), transparent 62%),
+    radial-gradient(520px 300px at 4% 104%, rgba(125, 74, 32, .28), transparent 66%),
+    repeating-linear-gradient(92deg, rgba(255, 255, 255, .012) 0 2px, transparent 2px 7px),
+    linear-gradient(178deg, #322d26, #24211c 55%, #1b1915);
+}
+
+.schild { grid-area: schild; display: flex; align-items: stretch; gap: 14px; }
+.schild__platte {
+  flex: 1;
+  padding: 8px 18px 9px;
+  background: linear-gradient(180deg, #17120a, #0f0b06);
+  border: 1px solid #000;
+  border-radius: 4px;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .07);
+  position: relative;
+}
+.schild__platte::before, .schild__platte::after {
+  content: ""; position: absolute; top: 50%; width: 9px; height: 9px; margin-top: -4.5px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #8d8474, #3a352d 60%, #17140f);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, .8);
+}
+.schild__platte::before { left: -13px; }
+.schild__platte::after { right: -13px; }
+.schild__name { margin: 0; font: 400 40px/1 var(--anzeige); letter-spacing: .04em; color: var(--glut); text-shadow: 0 0 12px rgba(255, 176, 0, .6); }
+.schild__zeile { margin: 2px 0 0; font-size: 13px; color: var(--asche); }
+.schild__uhr {
+  min-width: 150px; display: grid; place-items: center; padding: 0 16px;
+  font: 400 30px/1 var(--anzeige); color: var(--asche);
+  background: linear-gradient(180deg, #17120a, #0f0b06); border: 1px solid #000; border-radius: 4px;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .07);
+}
+
+/* ---------- Tastenleiste ---------- */
+.tasten { grid-area: tasten; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.taste {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 13px 12px; border: 1px solid #0c0a08; border-radius: 5px; cursor: pointer;
+  font: 500 15px/1 var(--text); color: #d9cfbb; text-align: left;
+  background: linear-gradient(180deg, #4b463c, #37332b 48%, #2a2721);
+  box-shadow: 0 4px 0 #14120f, 0 5px 8px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .13);
+  transition: transform .06s, box-shadow .06s;
+}
+.taste kbd {
+  font: 400 20px/1 var(--anzeige); width: 26px; height: 26px; display: grid; place-items: center;
+  color: var(--asche); background: #14100a; border: 1px solid #000; border-radius: 3px;
+}
+.taste:hover { color: #fff3da; }
+.taste:active { transform: translateY(3px); box-shadow: 0 1px 0 #14120f, inset 0 1px 0 rgba(255, 255, 255, .1); }
+.taste[aria-current="page"] {
+  transform: translateY(3px); color: #1a1205; font-weight: 600;
+  background: linear-gradient(180deg, #ffc640, #f0a000);
+  box-shadow: 0 1px 0 #14120f, 0 0 18px rgba(255, 176, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .5);
+}
+.taste[aria-current="page"] kbd { color: #1a1205; background: rgba(0, 0, 0, .14); border-color: rgba(0, 0, 0, .35); }
+.taste .taste__lauf { margin-left: auto; font: 400 18px/1 var(--anzeige); }
+.tasten__band {
+  margin-top: auto; height: 16px; border-radius: 2px; opacity: .55;
+  background: repeating-linear-gradient(-45deg, #c98a00 0 11px, #15110b 11px 22px);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .6);
+}
+
+/* ---------- Röhre ---------- */
+.roehre {
+  grid-area: roehre; min-height: 0; padding: 14px;
+  background: linear-gradient(145deg, #1d1a16, #0e0d0b);
+  border-radius: 26px; border: 1px solid #000;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .04), inset 0 10px 24px rgba(0, 0, 0, .8), 0 2px 0 rgba(255, 255, 255, .06);
+}
+.roehre__glas {
+  position: relative; height: 100%; border-radius: 16px; overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 42%, #1d1509 0%, var(--russ) 62%, #070503 100%);
+  box-shadow: inset 0 0 70px rgba(0, 0, 0, .95), inset 0 0 3px rgba(255, 176, 0, .25);
+}
+.roehre__glas::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 5;
+  background: repeating-linear-gradient(to bottom, transparent 0 2px, rgba(0, 0, 0, .2) 2px 3px);
+  animation: flimmern 7s steps(1) infinite;
+}
+@keyframes flimmern { 0%, 96%, 100% { opacity: 1; } 97% { opacity: .82; } 98% { opacity: 1; } 99% { opacity: .9; } }
+
+.schirm {
+  height: 100%; overflow-y: auto; padding: 22px 30px 34px; outline: none;
+  text-shadow: var(--glimmen);
+  scrollbar-color: var(--linie) transparent;
+}
+.schirm ::selection { background: var(--bernstein); color: var(--russ); text-shadow: none; }
+
+.kopf { margin: 0 0 18px; padding-bottom: 10px; border-bottom: 1px solid var(--linie); }
+.kopf h2 { margin: 0; font: 400 38px/1.05 var(--anzeige); color: var(--glut); letter-spacing: .02em; }
+.kopf p { margin: 4px 0 0; color: var(--asche); max-width: 74ch; }
+h3 { margin: 26px 0 10px; font: 400 26px/1.1 var(--anzeige); color: var(--glut); }
+p { margin: 0 0 10px; max-width: 78ch; }
+.leise { color: var(--asche); }
+.klein { font-size: 13px; }
+a { color: var(--glut); }
+
+/* ---------- Bedienelemente im Schirm ---------- */
+.knopf {
+  font: 500 14px/1 var(--text); color: var(--bernstein); text-shadow: var(--glimmen);
+  background: transparent; border: 1px solid var(--bernstein); border-radius: 2px;
+  padding: 9px 14px; cursor: pointer; white-space: nowrap;
+}
+.knopf:hover:not(:disabled) { background: var(--bernstein); color: var(--russ); text-shadow: none; }
+.knopf:disabled { border-style: dashed; border-color: var(--linie); color: var(--linie); cursor: not-allowed; text-shadow: none; }
+.knopf--haupt { background: var(--bernstein); color: var(--russ); font-weight: 600; text-shadow: none; padding: 13px 22px; font-size: 16px; box-shadow: 0 0 18px rgba(255, 176, 0, .3); }
+.knopf--haupt:hover:not(:disabled) { background: var(--glut); }
+.knopf--haupt:disabled { background: transparent; box-shadow: none; }
+.knopf--klein { padding: 6px 9px; font-size: 13px; }
+.knopf--still { border-color: var(--linie); color: var(--asche); }
+.reihe { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+:focus-visible { outline: 2px solid var(--glut); outline-offset: 3px; }
+
+.feld { display: block; margin: 0 0 14px; }
+.feld > span { display: block; margin-bottom: 5px; color: var(--asche); font-size: 13px; }
+input[type="text"], input[type="url"], textarea, select {
+  width: 100%; font: 400 15px/1.4 var(--text); color: var(--glut); caret-color: var(--bernstein);
+  background: rgba(0, 0, 0, .35); border: 1px solid var(--linie); border-radius: 2px; padding: 9px 11px;
+  text-shadow: var(--glimmen);
+}
+input[type="text"]:focus, input[type="url"]:focus, textarea:focus, select:focus { border-color: var(--bernstein); outline: none; box-shadow: 0 0 0 1px var(--bernstein), 0 0 14px rgba(255, 176, 0, .2); }
+::placeholder { color: var(--linie); opacity: 1; }
+textarea { min-height: 120px; resize: vertical; }
+select { appearance: none; padding-right: 30px; background-image: linear-gradient(45deg, transparent 50%, var(--bernstein) 50%), linear-gradient(135deg, var(--bernstein) 50%, transparent 50%); background-position: calc(100% - 16px) 55%, calc(100% - 11px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+
+/* Ankreuzfelder und Auswahl als Terminal-Zeichen: [ ] und [x], ( ) und (o) */
+.kreuz { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.kreuz + span::before { content: "[ ] "; white-space: pre; color: var(--asche); }
+.kreuz:checked + span::before { content: "[x] "; color: var(--glut); }
+.kreuz:focus-visible + span { outline: 2px solid var(--glut); outline-offset: 3px; }
+.kreuz[type="radio"] + span::before { content: "( ) "; }
+.kreuz[type="radio"]:checked + span::before { content: "(o) "; }
+
+.abwurf {
+  border: 2px dashed var(--linie); padding: 26px 20px; text-align: center; margin-bottom: 16px; cursor: pointer;
+  background: repeating-linear-gradient(-45deg, transparent 0 14px, rgba(255, 176, 0, .025) 14px 28px);
+}
+.abwurf strong { display: block; font: 400 30px/1.1 var(--anzeige); color: var(--glut); }
+.abwurf--aktiv { border-color: var(--bernstein); border-style: solid; background: rgba(255, 176, 0, .14); }
+
+.zweispaltig { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 28px; }
+
+.liste { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--linie); }
+.liste > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 11px 6px; border-bottom: 1px solid var(--linie); }
+.liste > li.ist-gewaehlt { background: rgba(255, 176, 0, .09); box-shadow: inset 4px 0 0 var(--bernstein); padding-left: 12px; }
+.liste__titel { font-weight: 500; color: var(--glut); cursor: pointer; overflow-wrap: anywhere; }
+.liste__daten { grid-column: 1; color: var(--asche); font-size: 13px; }
+.liste__knoepfe { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.marke { display: inline-block; font-size: 12px; line-height: 1; padding: 3px 5px; border: 1px solid var(--asche); color: var(--asche); margin-right: 6px; vertical-align: 1px; }
+.marke--voll { background: var(--bernstein); border-color: var(--bernstein); color: var(--russ); text-shadow: none; font-weight: 600; }
+.leer { padding: 22px 6px; color: var(--asche); border-bottom: 1px solid var(--linie); }
+
+.wahl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.wahl label { display: block; border: 1px solid var(--linie); padding: 11px 13px; cursor: pointer; }
+.wahl label:has(:checked) { border-color: var(--bernstein); background: rgba(255, 176, 0, .1); box-shadow: inset 0 3px 0 var(--bernstein); }
+.wahl b { color: var(--glut); font-weight: 500; }
+.wahl small { display: block; margin-top: 5px; color: var(--asche); font-size: 13px; line-height: 1.4; }
+.dauer { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 6px; }
+.dauer label { cursor: pointer; }
+fieldset { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; }
+legend { padding: 0; margin-bottom: 6px; color: var(--asche); font-size: 13px; }
+
+/* ---------- Fortschritt ---------- */
+.lauf { border: 1px solid var(--bernstein); padding: 16px 18px; margin: 18px 0; background: rgba(0, 0, 0, .3); }
+.lauf h3 { margin-top: 0; }
+.stufen { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 18px; }
+.stufen li { color: var(--linie); }
+.stufen li::before { content: "·  "; white-space: pre; }
+.stufen li.ist-fertig { color: var(--asche); }
+.stufen li.ist-fertig::before { content: "✓  "; }
+.stufen li.ist-aktiv { color: var(--glut); font-weight: 600; }
+.stufen li.ist-aktiv::before { content: "▶  "; }
+.balken { height: 20px; border: 1px solid var(--bernstein); padding: 2px; margin-bottom: 8px; }
+.balken > i { display: block; height: 100%; width: 0; background: repeating-linear-gradient(90deg, var(--bernstein) 0 9px, transparent 9px 12px); box-shadow: 0 0 10px rgba(255, 176, 0, .45); transition: width .6s linear; }
+.protokoll { margin: 12px 0 0; padding: 10px 12px; max-height: 190px; overflow-y: auto; font-size: 13px; line-height: 1.5; border: 1px dashed var(--linie); white-space: pre-wrap; color: var(--bernstein); }
+.protokoll time { color: var(--asche); margin-right: 8px; }
+
+/* ---------- Player ---------- */
+.deck { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 26px; align-items: center; margin: 4px 0 18px; }
+.zaehler { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px 10px; border: 1px solid var(--linie); background: rgba(0, 0, 0, .42); }
+.zaehler svg { height: clamp(84px, 13vw, 150px); width: auto; filter: drop-shadow(0 0 9px rgba(255, 176, 0, .55)); }
+.zaehler .aus { fill: rgba(255, 176, 0, .07); }
+.zaehler .an { fill: var(--bernstein); }
+.zaehler__punkte { display: grid; gap: clamp(16px, 3vw, 34px); padding: 0 4px; }
+.zaehler__punkte i { width: clamp(9px, 1.5vw, 16px); height: clamp(9px, 1.5vw, 16px); background: var(--bernstein); box-shadow: 0 0 9px rgba(255, 176, 0, .6); }
+.zaehler.laeuft .zaehler__punkte { animation: blinken 1s steps(1) infinite; }
+@keyframes blinken { 50% { opacity: .15; } }
+.zaehler__text { text-align: center; color: var(--asche); font-size: 13px; margin-top: 6px; }
+
+.spulen { display: flex; justify-content: center; gap: 30px; margin-bottom: 14px; }
+.spule { width: 84px; height: 84px; border-radius: 50%; border: 2px solid var(--bernstein); position: relative; box-shadow: 0 0 12px rgba(255, 176, 0, .25), inset 0 0 0 14px rgba(255, 176, 0, .07); animation: drehen 3.2s linear infinite; animation-play-state: paused; }
+.spule::before { content: ""; position: absolute; inset: 31px; border-radius: 50%; border: 2px solid var(--bernstein); }
+.spule::after { content: ""; position: absolute; left: 50%; top: 5px; bottom: 5px; width: 2px; margin-left: -1px; background: linear-gradient(var(--bernstein) 0 24px, transparent 24px calc(100% - 24px), var(--bernstein) calc(100% - 24px)); box-shadow: 0 0 0 0 transparent; }
+.spulen.laeuft .spule { animation-play-state: running; }
+@keyframes drehen { to { transform: rotate(360deg); } }
+
+.transport { display: flex; gap: 12px; justify-content: center; }
+.transport .knopf { min-width: 104px; padding: 15px 10px; font-size: 16px; font-weight: 600; letter-spacing: .06em; }
+.transport .knopf[aria-pressed="true"] { background: var(--bernstein); color: var(--russ); text-shadow: none; box-shadow: 0 0 18px rgba(255, 176, 0, .35); }
+.spur { height: 16px; border: 1px solid var(--linie); cursor: pointer; margin: 16px 0 6px; position: relative; }
+.spur > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bernstein); opacity: .85; }
+.laufband { border-left: 4px solid var(--bernstein); padding: 8px 14px; min-height: 84px; margin: 14px 0; background: rgba(255, 176, 0, .05); }
+.laufband b { color: var(--glut); }
+.laufband .leise { display: block; margin-top: 6px; }
+
+.reiter { display: flex; gap: 0; border-bottom: 1px solid var(--bernstein); margin-top: 22px; }
+.reiter button { font: 500 14px/1 var(--text); color: var(--asche); background: none; border: 1px solid transparent; border-bottom: 0; padding: 9px 14px; cursor: pointer; text-shadow: var(--glimmen); }
+.reiter button[aria-selected="true"] { color: var(--russ); background: var(--bernstein); text-shadow: none; font-weight: 600; }
+.skript { list-style: none; margin: 12px 0 0; padding: 0; }
+.skript li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; padding: 5px 6px; cursor: pointer; }
+.skript li:hover { background: rgba(255, 176, 0, .07); }
+.skript li.ist-jetzt { background: rgba(255, 176, 0, .14); box-shadow: inset 4px 0 0 var(--bernstein); }
+.skript b { color: var(--glut); font-weight: 600; }
+.skript sup { color: var(--asche); font-size: 11px; margin-left: 4px; }
+.beats { list-style: none; margin: 12px 0 0; padding: 0; }
+.beats li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; padding: 8px 6px; border-bottom: 1px solid var(--linie); }
+.pegel { font: 400 22px/1 var(--anzeige); letter-spacing: 2px; color: var(--bernstein); white-space: nowrap; }
+.pegel i { font-style: normal; color: var(--linie); }
+.fakten { list-style: none; margin: 12px 0 0; padding: 0; }
+.fakten li { padding: 9px 6px; border-bottom: 1px solid var(--linie); }
+.fakten li.ist-gestrichen > span { text-decoration: line-through; color: var(--asche); }
+.fakten q { display: block; margin-top: 4px; color: var(--asche); font-size: 13px; }
+
+/* ---------- Lampen ---------- */
+.lampen { grid-area: lampen; display: flex; flex-wrap: wrap; gap: 6px 26px; align-items: center; padding: 8px 14px; font-size: 13px; color: #cfc4ad; background: linear-gradient(180deg, #17120a, #0f0b06); border: 1px solid #000; border-radius: 4px; box-shadow: inset 0 2px 8px rgba(0, 0, 0, .85); }
+.lampe { display: inline-flex; align-items: center; gap: 8px; }
+.lampe i { width: 11px; height: 11px; border-radius: 50%; border: 2px solid #8a7648; }
+.lampe--an i { background: var(--bernstein); border-color: var(--glut); box-shadow: 0 0 10px rgba(255, 176, 0, .9); }
+.lampe--fehlt i { border-style: dashed; border-radius: 0; transform: rotate(45deg); }
+.lampe--fehlt { color: #fff; font-weight: 600; }
+.lampen__ende { margin-left: auto; color: #8a7f6a; }
+
+/* ---------- Dialog, Meldung, Start ---------- */
+.dialog { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0, 0, 0, .72); padding: 20px; }
+.dialog__kasten { width: min(680px, 100%); max-height: 84vh; overflow: auto; background: var(--russ); border: 1px solid var(--bernstein); box-shadow: 0 0 0 6px #000, 0 0 40px rgba(255, 176, 0, .25); padding: 20px 24px; text-shadow: var(--glimmen); }
+.dialog__kasten h2 { margin: 0 0 10px; font: 400 32px/1.1 var(--anzeige); color: var(--glut); }
+.dialog__text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 18px; }
+.dialog__knoepfe { display: flex; gap: 10px; justify-content: flex-end; }
+.meldung { position: fixed; left: 50%; bottom: 58px; transform: translateX(-50%); z-index: 50; max-width: min(760px, 92vw); background: var(--bernstein); color: var(--russ); font-weight: 600; padding: 11px 18px; box-shadow: 0 0 0 4px #000, 0 0 30px rgba(255, 176, 0, .4); }
+.meldung--fehler::before { content: "FEHLER  "; white-space: pre; }
+
+.boot { position: fixed; inset: 0; z-index: 60; background: #070503; display: grid; place-items: center; transition: opacity .35s; }
+.boot pre { font: 400 26px/1.3 var(--anzeige); color: var(--bernstein); text-shadow: 0 0 9px rgba(255, 176, 0, .6); min-width: min(560px, 86vw); margin: 0; }
+.boot.ist-weg { opacity: 0; pointer-events: none; }
+
+@media (max-width: 880px) {
+  body { overflow: auto; }
+  .gehaeuse { height: auto; min-height: 100vh; grid-template-columns: minmax(0, 1fr); grid-template-areas: "schild" "tasten" "roehre" "lampen"; }
+  .tasten { flex-direction: row; overflow-x: auto; padding-bottom: 6px; }
+  .taste { width: auto; flex: 0 0 auto; }
+  .tasten__band, .schild__uhr { display: none; }
+  .roehre__glas { min-height: 70vh; }
+  .schirm { padding: 18px 16px 26px; }
+  .zweispaltig, .wahl, .deck, .stufen { grid-template-columns: minmax(0, 1fr); }
+  .schild__name { font-size: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roehre__glas::after, .spule, .zaehler.laeuft .zaehler__punkte { animation: none; }
+  .balken > i, .boot { transition: none; }
+}
