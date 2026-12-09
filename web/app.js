@@ -29,7 +29,7 @@ async function api(path, opts = {}) {
     o.body = JSON.stringify(o.json);
   }
   let r;
-  try { r = await fetch(path, o); } catch { throw new Error('Die App antwortet nicht. Läuft das Startfenster noch?'); }
+  try { r = await fetch(path, o); } catch { throw new Error('Die App antwortet nicht. Bitte neu starten.'); }
   let data = null;
   try { data = await r.json(); } catch { /* leer */ }
   if (!r.ok) {
@@ -106,7 +106,7 @@ function zeichneLampen() {
 }
 
 function zeichneTasten() {
-  const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status) && S.job.kind !== 'stimmprobe';
+  const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status) && !nebenbei(S.job);
   const t = $('.taste[data-view="generator"]');
   let m = $('.taste__lauf', t);
   if (laeuft && !m) { m = document.createElement('span'); m.className = 'taste__lauf'; m.textContent = '▶'; m.title = 'Auftrag läuft'; t.appendChild(m); }
@@ -175,7 +175,7 @@ function stimmenWahl() {
   const e = st.tts.engine;
   return `
     <label><input type="radio" class="kreuz" name="gen-tts" value="dashscope" ${e === 'dashscope' ? 'checked' : ''}><span>Cloud, fertig in etwa ${minuten('dashscope')} Minuten</span></label>
-    ${st.lokal_verfuegbar ? `<label><input type="radio" class="kreuz" name="gen-tts" value="mlx_clone" ${e === 'mlx_clone' ? 'checked' : ''}><span>Lokal auf diesem Rechner, etwa ${minuten('mlx_clone')} Minuten</span></label>` : ''}
+    ${st.lokal.bereit ? `<label><input type="radio" class="kreuz" name="gen-tts" value="mlx_clone" ${e === 'mlx_clone' ? 'checked' : ''}><span>Lokal auf diesem Rechner, etwa ${minuten('mlx_clone')} Minuten</span></label>` : ''}
     ${e === 'mock' ? '<label><input type="radio" class="kreuz" name="gen-tts" value="mock" checked><span>Testtöne (in den Einstellungen gewählt)</span></label>' : ''}`;
 }
 
@@ -202,7 +202,7 @@ function vGenerator() {
 
 function vLauf() {
   const j = S.job;
-  if (!j || j.kind === 'stimmprobe') return S.resultId ? vErgebnis() : '';
+  if (!j || nebenbei(j)) return S.resultId ? vErgebnis() : '';
   const aktiv = ['wartet', 'laeuft'].includes(j.status);
   const idx = STUFEN.findIndex(([k]) => k === j.stage);
   const stufen = (j.kind === 'generieren' ? STUFEN : STUFEN.slice(4)).map(([k, label]) => {
@@ -259,6 +259,9 @@ function aktualisiereLauf() {
   if (neu && unten) neu.scrollTop = neu.scrollHeight;
 }
 
+// Aufträge, die keine Sendung erzeugen
+const nebenbei = (j) => j.kind === 'stimmprobe' || j.kind === 'lokal';
+
 function beobachte(job) {
   S.job = job;
   clearInterval(S.jobTimer);
@@ -269,12 +272,18 @@ function beobachte(job) {
       clearInterval(S.jobTimer);
       await auftragZuEnde(S.job);
     }
-    if (S.job.kind === 'stimmprobe') zeichneProbe(); else aktualisiereLauf();
+    if (S.job.kind === 'stimmprobe') zeichneProbe(); else if (S.job.kind === 'lokal') zeichneLokal(); else aktualisiereLauf();
   }, 1500);
 }
 
 async function auftragZuEnde(j) {
-  ladeStatus();
+  await ladeStatus();
+  if (j.kind === 'lokal') {
+    if (j.status === 'fertig') sag('Lokale Stimmen sind eingerichtet. Du kannst sie jetzt im Generator wählen.');
+    else if (j.status === 'fehler') sag(j.error, true);
+    if (S.view === 'system' || S.view === 'generator') zeichne();
+    return;
+  }
   if (j.kind === 'stimmprobe') {
     if (j.status === 'fertig') {
       S.probe[j.params.host] = j.result.sample;
@@ -468,10 +477,11 @@ function vSystem() {
     <h3>Stimmen</h3>
     <fieldset><div class="dauer dauer--spalte">
       <label><input type="radio" class="kreuz" name="sys-tts" value="dashscope" ${cloud ? 'checked' : ''}><span>Cloud: fertig in Sekunden. Der Text jeder Zeile geht dafür an Alibaba Cloud in Singapur.</span></label>
-      ${st.lokal_verfuegbar ? `<label><input type="radio" class="kreuz" name="sys-tts" value="mlx_clone" ${se.tts_engine === 'mlx_clone' ? 'checked' : ''}><span>Lokal: der Mac rechnet die Stimmen selbst, kein Text geht an Alibaba. Zwei entworfene deutsche Stimmen, braucht etwa das ${String(st.rtf.lokal).replace('.', ',')}-Fache der Audiodauer.</span></label>` : ''}
+      ${st.lokal.bereit ? `<label><input type="radio" class="kreuz" name="sys-tts" value="mlx_clone" ${se.tts_engine === 'mlx_clone' ? 'checked' : ''}><span>Lokal: der Mac rechnet die Stimmen selbst, kein Text geht an Alibaba. Zwei entworfene deutsche Stimmen, braucht etwa das ${String(st.rtf.lokal).replace('.', ',')}-Fache der Audiodauer.</span></label>` : ''}
       <label><input type="radio" class="kreuz" name="sys-tts" value="mock" ${se.tts_engine === 'mock' ? 'checked' : ''}><span>Testtöne statt Stimmen, zum Ausprobieren.</span></label>
     </div></fieldset>
     ${se.tts_engine === 'mock' ? '' : `<div class="zweispaltig">${host('MARA', 'f')}${host('JONAS', 'm')}</div>`}
+${vLokal(st)}
 `;
   const zugangTeil = `
     <h3>Zugänge</h3>
@@ -507,6 +517,33 @@ function vSystem() {
         Sendungen liegen in ${esc(st.data_dir)}, je Sendung ein Ordner mit MP3 und Skript. Frei sind ${zahl(st.disk_free_gb)} GB.<br>
         Zuletzt gemessen: Rechenzeit Cloud ${String(st.rtf.cloud).replace('.', ',')}-fach, lokal ${String(st.rtf.lokal).replace('.', ',')}-fach der Audiodauer.</p>
     </details>`;
+}
+
+function lokalText() {
+  const j = S.job;
+  if (!j || j.kind !== 'lokal') return '';
+  if (['wartet', 'laeuft'].includes(j.status)) return `${j.stage_label || 'Startet'} … ${Math.round(j.progress * 100)} Prozent, läuft seit ${dauer(j.elapsed_s)}.`;
+  return j.status === 'fehler' ? `Fehlgeschlagen. ${j.error}` : j.status === 'abgebrochen' ? 'Abgebrochen. Schon Geladenes bleibt erhalten, beim nächsten Mal geht es dort weiter.' : '';
+}
+
+function vLokal(st) {
+  if (st.lokal.bereit || !st.lokal.moeglich) return '';
+  const laeuft = S.job && S.job.kind === 'lokal' && ['wartet', 'laeuft'].includes(S.job.status);
+  const gb = String(st.lokal.download_gb).replace('.', ',');
+  return `
+    <h3>Lokale Stimmen</h3>
+    <p>Die Stimmen lassen sich auch auf diesem Mac rechnen, ohne Schlüssel und ohne Internet. Dafür lädt die App einmal das Sprachmodell Qwen3-TTS und seine Bausteine, zusammen rund ${gb} GB.</p>
+    <p class="leise klein">Lokal dauert das Vertonen etwa vier- bis sechsmal so lange wie die Sendung selbst, in der Cloud sind es Sekunden. Das Modell kommt von Hugging Face und liegt danach in ~/.cache/huggingface.</p>
+    <div class="reihe">${laeuft ? '<button class="knopf knopf--klein knopf--still" data-act="lokal-abbrechen">Abbrechen</button>' : `<button class="knopf" data-act="lokal-einrichten">Lokale Stimmen laden (rund ${gb} GB)</button>`}
+      <span class="leise klein" id="lokal-stand" role="status">${esc(lokalText())}</span></div>`;
+}
+
+function zeichneLokal() {
+  const j = S.job;
+  if (S.view !== 'system' || !j || j.kind !== 'lokal') return;
+  if (!['wartet', 'laeuft'].includes(j.status)) { zeichne(); return; }
+  const el = $('#lokal-stand');
+  if (el) el.textContent = lokalText(); else zeichne();
 }
 
 function zeichneProbe() {
@@ -592,6 +629,12 @@ const AKTION = {
     try { const r = await api('/api/zugang/pruefen', { json: { was } }); S.pruef[was] = (r.ok ? 'In Ordnung. ' : 'Fehlgeschlagen. ') + r.text; }
     catch (err) { S.pruef[was] = 'Fehlgeschlagen. ' + (err.message || err); }
     await ladeStatus(); zeichne();
+  },
+  'lokal-einrichten': async () => {
+    try { const job = await api('/api/lokal/einrichten', { json: {} }); beobachte(job); zeichne(); } catch (e) { fehler(e); }
+  },
+  'lokal-abbrechen': async () => {
+    try { await api(`/api/jobs/${S.job.id}/cancel`, { method: 'POST' }); } catch (e) { fehler(e); }
   },
   'probe-hoeren': (key) => { const a = $('#probe'); a.src = `/api/voices/sample/${S.probe[key]}`; a.play().catch(() => {}); },
 };
@@ -688,7 +731,7 @@ async function hochfahren() {
   const ziel = decodeURIComponent(location.hash.slice(1));
   if (ziel.startsWith('player=')) await ladeEpisode(ziel.slice(7));
   else if (['kontext', 'generator', 'archiv', 'system'].includes(ziel)) zeige(ziel);
-  else if (S.job && S.job.kind !== 'stimmprobe') zeige('generator');
+  else if (S.job && !nebenbei(S.job)) zeige('generator');
   else if (S.status && S.status.einrichtung_noetig) zeige('system');
   else zeige(S.contexts.length || !S.podcasts.length ? 'kontext' : 'archiv');
   setTimeout(schluss, ruhig ? 0 : 250);

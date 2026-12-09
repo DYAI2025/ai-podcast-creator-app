@@ -36,7 +36,7 @@ Die Angaben stammen aus den Metadaten der Pakete, Stand 09.12.2026.
 | numpy | BSD-3-Clause und weitere freie Lizenzen |
 | certifi | MPL-2.0 |
 | imageio-ffmpeg | BSD-2-Clause; bringt ein fertiges ffmpeg mit, das unter der LGPL beziehungsweise GPL steht |
-| mlx, mlx-audio | MIT (nur für die lokalen Stimmen, nicht in der eigenständigen App) |
+| mlx, mlx-audio | MIT (nur für die lokalen Stimmen, wird erst auf Wunsch geladen) |
 | Python 3.12 | PSF-Lizenz, geladen von uv |
 
 ## Dienste und Modelle

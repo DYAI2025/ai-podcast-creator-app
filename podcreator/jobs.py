@@ -11,11 +11,12 @@ import time
 import traceback
 import uuid
 
-from . import config, ingest, library, llm, render, scriptgen, tts
+from . import config, ingest, library, llm, lokal, render, scriptgen, tts
 
 # Anteil jeder Stufe am Gesamtfortschritt einer Generierung
 WEIGHTS = {"kontext": 0.01, "storyboard": 0.08, "pruefung": 0.01, "skript": 0.10, "stimmen": 0.78, "schnitt": 0.02}
 STAGES = list(WEIGHTS)
+LOKAL_WEIGHTS = {"bausteine": 0.15, "modell": 0.85}
 STAGE_LABEL = {
     "kontext": "Kontext lesen",
     "storyboard": "Fakten und Storyboard",
@@ -23,6 +24,8 @@ STAGE_LABEL = {
     "skript": "Gespräch schreiben",
     "stimmen": "Stimmen sprechen",
     "schnitt": "Schneiden und kodieren",
+    "bausteine": "Bausteine laden",
+    "modell": "Sprachmodell laden",
 }
 
 
@@ -52,14 +55,15 @@ class Job:
     def overall(self) -> float:
         if self.status == "fertig":
             return 1.0
-        stages = STAGES if self.kind == "generieren" else ["stimmen", "schnitt"]
-        total = sum(WEIGHTS[s] for s in stages)
+        gewichte = LOKAL_WEIGHTS if self.kind == "lokal" else WEIGHTS
+        stages = STAGES if self.kind == "generieren" else list(LOKAL_WEIGHTS) if self.kind == "lokal" else ["stimmen", "schnitt"]
+        total = sum(gewichte[s] for s in stages)
         done = 0.0
         for s in stages:
             if s == self.stage:
-                done += WEIGHTS[s] * self.stage_progress
+                done += gewichte[s] * self.stage_progress
                 break
-            done += WEIGHTS[s]
+            done += gewichte[s]
         return done / total if self.stage in stages else 0.0
 
     def view(self) -> dict:
@@ -175,6 +179,13 @@ def _run_job(job: Job) -> None:
     p = job.params
     if p.get("llm_backend") in ("api", "cli"):
         settings["llm_backend"] = p["llm_backend"]
+
+    if job.kind == "lokal":
+        try:
+            lokal.richte_ein(settings, job.say, lambda s, f: job.set(s, f), job.cancel.is_set)
+        except lokal.Abgebrochen:
+            raise render.Cancelled() from None
+        return
 
     if job.kind == "stimmprobe":
         job.set("stimmen", 0.1)

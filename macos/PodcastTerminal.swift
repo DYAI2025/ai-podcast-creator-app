@@ -124,7 +124,13 @@ final class Server: @unchecked Sendable {
         umgebung["PYTHONUNBUFFERED"] = "1"
         if eigenstaendig {
             umgebung["PODCREATOR_DATA"] = datenOrdner
-            umgebung["PYTHONDONTWRITEBYTECODE"] = "1"  // nichts in das App-Paket schreiben, sonst bricht die Signatur
+            // damit die App später auf Wunsch die Bausteine für die lokalen Stimmen nachladen kann
+            umgebung["PODCAST_TERMINAL_UV"] = ressourcen + "/uv"
+            umgebung["UV_PYTHON_INSTALL_DIR"] = stuetzOrdner + "/python"
+            umgebung["UV_CACHE_DIR"] = stuetzOrdner + "/uv-cache"
+            // Übersetzte Python-Dateien neben das Programm zu legen, würde die Signatur der App brechen.
+            // Sie kommen deshalb in den Arbeitsordner; ohne sie bräuchte jeder Start der lokalen Stimmen Minuten.
+            umgebung["PYTHONPYCACHEPREFIX"] = stuetzOrdner + "/pycache"
         }
         p.environment = umgebung
         if let log = log {
@@ -458,7 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         out.schrift_geladen = document.fonts.check('16px VT323');
         out.lampenzeile = (document.querySelector('#lampen') || {}).textContent || '';
         const st = await (await fetch('/api/status')).json();
-        out.status = { version: st.version, ffmpeg: st.ffmpeg, llm: st.llm, tts: st.tts, einrichtung_noetig: st.einrichtung_noetig, lokal_verfuegbar: st.lokal_verfuegbar, data_dir: st.data_dir };
+        out.status = { version: st.version, ffmpeg: st.ffmpeg, llm: st.llm, tts: st.tts, einrichtung_noetig: st.einrichtung_noetig, lokal: st.lokal, data_dir: st.data_dir };
         out.ansicht = (document.querySelector('.kopf h2') || {}).textContent || '';
         out.sendungen_im_archiv = (await (await fetch('/api/podcasts')).json()).length;
         const start = document.querySelector('#b-start');

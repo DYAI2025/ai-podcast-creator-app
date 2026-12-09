@@ -195,6 +195,33 @@ def test_schluessel_nur_mit_erlaubten_zeichen():
         raise AssertionError(f"angenommen: {schlecht!r}")
 
 
+def test_lokale_stimmen_nur_auf_wunsch(monkeypatch):
+    """Ohne Bausteine und Modell gibt es keine lokale Wahl; das Laden startet nur über den eigenen Aufruf."""
+    from podcreator import lokal
+
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    z = c.get("/api/status").json()["lokal"]
+    assert z["bereit"] is False and z["download_gb"] > 2
+    monkeypatch.setattr(lokal, "zustand", lambda s: {"moeglich": False, "bausteine": False, "modell": False, "bereit": False, "download_gb": 3.4})
+    assert c.post("/api/lokal/einrichten").status_code == 422
+    monkeypatch.setattr(lokal, "zustand", lambda s: {"moeglich": True, "bausteine": False, "modell": False, "bereit": False, "download_gb": 3.4})
+    schritte = []
+
+    def fake(settings, say, progress, cancelled):
+        progress("bausteine", 1.0); schritte.append("bausteine")
+        progress("modell", 0.5); schritte.append("modell")
+        say("Lokale Stimmen sind eingerichtet.")
+
+    monkeypatch.setattr(lokal, "richte_ein", fake)
+    job = c.post("/api/lokal/einrichten").json()
+    for _ in range(100):
+        job = c.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] not in ("wartet", "laeuft"):
+            break
+        time.sleep(0.05)
+    assert job["status"] == "fertig" and schritte == ["bausteine", "modell"] and job["kind"] == "lokal"
+
+
 def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     """Die Alibaba-Cloud ist hier durch eine Attrappe ersetzt: geprüft wird, was die App sendet und wie sie die Antwort verarbeitet."""
     import io

@@ -27,6 +27,10 @@ Aufruf und zeigt, ob Schlüssel und Modellname stimmen. Ein ChatGPT-Abo lässt s
 einen API-Schlüssel. Der Text des Skripts geht an den gewählten Anbieter, der Text jeder Zeile für die Stimmen an
 Alibaba Cloud in Singapur.
 
+Lokale Stimmen ohne Schlüssel gibt es auf Wunsch: Unter Einstellungen lädt „Lokale Stimmen laden" das Sprachmodell
+Qwen3-TTS und seine Bausteine nach (zusammen rund 3,4 GB). Das Vertonen dauert lokal etwa vier- bis sechsmal so lange
+wie die Sendung.
+
 Sendungen, Kontexte und Einstellungen liegen unter `~/Library/Application Support/Podcast-Terminal/library`.
 Gespeicherte Sendungen spielen ohne Internet.
 

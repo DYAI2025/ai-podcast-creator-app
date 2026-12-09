@@ -1,8 +1,6 @@
 """Lokaler Webserver: liefert die Oberfläche und die API. Lauscht nur auf 127.0.0.1."""
 from __future__ import annotations
 
-import importlib.util
-import os
 import re
 import shutil
 import subprocess
@@ -15,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, prompts, tts
+from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, tts
 
 app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
 _LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -35,9 +33,7 @@ async def local_only(request: Request, call_next):
 
 
 def _tts_model_cached(model_id: str) -> bool:
-    hub = os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub")
-    snap = Path(hub) / ("models--" + model_id.replace("/", "--")) / "snapshots"
-    return snap.exists() and any(snap.glob("*/model.safetensors"))
+    return lokal.modell_da(model_id)
 
 
 @app.get("/api/status")
@@ -50,8 +46,8 @@ def status():
         "disk_free_gb": round(shutil.disk_usage(config.DATA_DIR).free / 1e9, 1),
         "ffmpeg": bool(audio.ffmpeg_path()),
         "llm": (wer := llm.status(s)),
-        # lokale Stimmen gibt es nur, wenn die Bausteine dafür installiert sind (die eigenständige Mac-App lässt sie weg)
-        "lokal_verfuegbar": importlib.util.find_spec("mlx_audio") is not None,
+        # lokale Stimmen brauchen Bausteine und ein Sprachmodell, die erst auf Wunsch geladen werden
+        "lokal": lokal.zustand(s),
         "einrichtung_noetig": not (wer["ready"] and _tts_ready(s)),
         "tts": {
             "engine": s["tts_engine"],
@@ -69,7 +65,7 @@ def _tts_ready(s: dict) -> bool:
     if s["tts_engine"] == "dashscope":
         return keychain.exists(s.get("dashscope_keychain_service", ""))
     if s["tts_engine"] == "mlx_clone":
-        return _tts_model_cached(s["tts_model_clone"]) and all((config.VOICES_DIR / f"{h['local_voice']}.wav").exists() for h in s["hosts"].values())
+        return lokal.zustand(s)["bereit"]
     return s["tts_engine"] == "mock" or _tts_model_cached(s["tts_model"])
 
 
@@ -332,6 +328,18 @@ def zugang_pruefen(body: CheckIn):
     except (llm.LLMError, cloud_tts.CloudError) as exc:
         return {"ok": False, "text": str(exc)}
     raise HTTPException(422, "Unbekannte Prüfung.")
+
+
+@app.post("/api/lokal/einrichten")
+def lokal_einrichten():
+    """Lädt auf ausdrücklichen Wunsch Bausteine und Sprachmodell für die lokalen Stimmen (mehrere Gigabyte)."""
+    z = lokal.zustand(config.load_settings())
+    if not z["moeglich"]:
+        raise HTTPException(422, "Lokale Stimmen laufen nur auf Macs mit Apple-Chip.")
+    if z["bereit"]:
+        raise HTTPException(409, "Die lokalen Stimmen sind schon eingerichtet.")
+    _busy_check()
+    return jobs.submit("lokal", {}).view()
 
 
 class SampleIn(BaseModel):
