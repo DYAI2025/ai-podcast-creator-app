@@ -1,8 +1,11 @@
 // Podcast-Terminal als Mac-App: eigenes Fenster, Menü und Dock-Symbol für den lokalen Server.
 //
-// Die App ist eine schlanke Hülle. Programm, Python-Umgebung und Sendungen liegen im Projektordner
-// (Info.plist, Schlüssel PodcastProjektOrdner). Beim Start fährt sie den Server hoch, beim Beenden wieder herunter.
-// Bauen und installieren: macos/app_bauen.sh
+// Zwei Bauarten, derselbe Quelltext:
+// - Entwicklerfassung: Programm, Python-Umgebung und Sendungen liegen im Projektordner (Info.plist, PodcastProjektOrdner).
+// - Eigenständige Fassung zum Weitergeben: Das Programm steckt in der App. Beim ersten Start lädt sie Python und die
+//   nötigen Bausteine nach ~/Library/Application Support/Podcast-Terminal; dort liegen auch die Sendungen.
+// Beim Start fährt die App den Server hoch, beim Beenden wieder herunter.
+// Bauen: macos/app_bauen.sh (Entwicklerfassung) oder macos/app_bauen.sh --verteilbar <Zielordner>
 // Selbsttest in der fertigen App: Podcast-Terminal --selbsttest <Ordner> [--folge <ID>]
 
 import Cocoa
@@ -12,10 +15,18 @@ import WebKit
 // ---------- Einstellungen ----------
 
 let info = Bundle.main.infoDictionary ?? [:]
-let projektOrdner = (info["PodcastProjektOrdner"] as? String) ?? (NSHomeDirectory() + "/ai-podcast-creator-app")
+let projektOrdner = (info["PodcastProjektOrdner"] as? String) ?? ""
+let eigenstaendig = projektOrdner.isEmpty
 let zusatzPfad = (info["PodcastZusatzPfad"] as? String) ?? ""
-let logOrdner = NSHomeDirectory() + "/Library/Logs/Podcast-Terminal"
+let ressourcen = Bundle.main.resourcePath ?? ""
+/// Arbeitsordner der eigenständigen Fassung. Für Tests lässt er sich über die Umgebung umlenken.
+let stuetzOrdner = ProcessInfo.processInfo.environment["PODCAST_TERMINAL_ORDNER"] ?? (NSHomeDirectory() + "/Library/Application Support/Podcast-Terminal")
+let appOrdner = eigenstaendig ? ressourcen + "/app" : projektOrdner
+let datenOrdner = eigenstaendig ? stuetzOrdner + "/library" : projektOrdner + "/library"
+let pythonPfad = eigenstaendig ? stuetzOrdner + "/venv/bin/python" : projektOrdner + "/.venv/bin/python"
+let logOrdner = eigenstaendig ? stuetzOrdner + "/logs" : NSHomeDirectory() + "/Library/Logs/Podcast-Terminal"
 let logDatei = logOrdner + "/server.log"
+let einrichtungsLog = logOrdner + "/einrichtung.log"
 
 func argument(_ name: String) -> String? {
     let a = CommandLine.arguments
@@ -64,8 +75,8 @@ func seite(titel: String, text: String, klein: String = "") -> String {
     """
 }
 
-func logEnde() -> String {
-    guard let daten = FileManager.default.contents(atPath: logDatei), let text = String(data: daten, encoding: .utf8) else { return "" }
+func logEnde(_ datei: String = logDatei) -> String {
+    guard let daten = FileManager.default.contents(atPath: datei), let text = String(data: daten, encoding: .utf8) else { return "" }
     return text.split(separator: "\n").suffix(12).joined(separator: "\n")
 }
 
@@ -82,7 +93,7 @@ final class Server: @unchecked Sendable {
 
     /// Port einer laufenden Instanz, wenn sie wirklich antwortet (die Datei allein kann veraltet sein).
     func laufenderPort() -> Int? {
-        guard let daten = FileManager.default.contents(atPath: projektOrdner + "/library/.server.json"),
+        guard let daten = FileManager.default.contents(atPath: datenOrdner + "/.server.json"),
               let eintrag = (try? JSONSerialization.jsonObject(with: daten)) as? [String: Any],
               let p = eintrag["port"] as? Int,
               let status = holeJSON("http://127.0.0.1:\(p)/api/status") as? [String: Any],
@@ -93,9 +104,9 @@ final class Server: @unchecked Sendable {
 
     func starte() throws {
         let fm = FileManager.default
-        let python = projektOrdner + "/.venv/bin/python"
+        let python = pythonPfad
         guard fm.isExecutableFile(atPath: python) else {
-            throw NSError(domain: "PodcastTerminal", code: 1, userInfo: [NSLocalizedDescriptionKey: "Im Projektordner \(projektOrdner) fehlt die Python-Umgebung (.venv)."])
+            throw NSError(domain: "PodcastTerminal", code: 1, userInfo: [NSLocalizedDescriptionKey: "Die Python-Umgebung fehlt (\(python))."])
         }
         try? fm.createDirectory(atPath: logOrdner, withIntermediateDirectories: true)
         fm.createFile(atPath: logDatei, contents: nil)
@@ -104,13 +115,17 @@ final class Server: @unchecked Sendable {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: python)
         p.arguments = ["-m", "podcreator", "--no-browser", "--mit-app"]
-        p.currentDirectoryURL = URL(fileURLWithPath: projektOrdner)
+        p.currentDirectoryURL = URL(fileURLWithPath: appOrdner)
         // Eine per Doppelklick gestartete App kennt nur die Systempfade. ffmpeg und die claude-CLI liegen woanders.
         var umgebung = ProcessInfo.processInfo.environment
         let heim = NSHomeDirectory()
         let pfade = [zusatzPfad, heim + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", umgebung["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"]
         umgebung["PATH"] = pfade.filter { !$0.isEmpty }.joined(separator: ":")
         umgebung["PYTHONUNBUFFERED"] = "1"
+        if eigenstaendig {
+            umgebung["PODCREATOR_DATA"] = datenOrdner
+            umgebung["PYTHONDONTWRITEBYTECODE"] = "1"  // nichts in das App-Paket schreiben, sonst bricht die Signatur
+        }
         p.environment = umgebung
         if let log = log {
             p.standardOutput = log
@@ -122,6 +137,47 @@ final class Server: @unchecked Sendable {
         }
         try p.run()
         prozess = p
+    }
+
+    /// Erste Einrichtung der eigenständigen Fassung: Python und Bausteine laden. Gibt nil zurück, wenn alles da ist, sonst die Fehlermeldung.
+    func richteEin(melde: (String) -> Void) -> String? {
+        guard eigenstaendig else { return nil }
+        let fm = FileManager.default
+        let liste = appOrdner + "/requirements-app.txt"
+        let marke = stuetzOrdner + "/venv/.eingerichtet"
+        let soll = (try? String(contentsOfFile: liste, encoding: .utf8)) ?? ""
+        if fm.isExecutableFile(atPath: pythonPfad), let ist = try? String(contentsOfFile: marke, encoding: .utf8), ist == soll, !soll.isEmpty { return nil }
+        let uv = ressourcen + "/uv"
+        guard fm.isExecutableFile(atPath: uv), !soll.isEmpty else { return "In der App fehlen Einrichtungswerkzeug oder Bausteinliste. Bitte die App neu laden." }
+        try? fm.createDirectory(atPath: logOrdner, withIntermediateDirectories: true)
+        fm.createFile(atPath: einrichtungsLog, contents: nil)
+        try? fm.removeItem(atPath: stuetzOrdner + "/venv")
+        var umgebung = ProcessInfo.processInfo.environment
+        umgebung["UV_PYTHON_INSTALL_DIR"] = stuetzOrdner + "/python"
+        umgebung["UV_CACHE_DIR"] = stuetzOrdner + "/uv-cache"
+        umgebung["UV_NO_PROGRESS"] = "1"
+        let schritte: [(String, [String])] = [
+            ("Python wird geladen …", ["venv", "--managed-python", "--python", "3.12", stuetzOrdner + "/venv"]),
+            ("Bausteine werden geladen (rund 150 MB) …", ["pip", "install", "--python", pythonPfad, "-r", liste]),
+        ]
+        for (text, argumente) in schritte {
+            melde(text)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = argumente
+            p.environment = umgebung
+            if let log = FileHandle(forWritingAtPath: einrichtungsLog) {
+                log.seekToEndOfFile()
+                p.standardOutput = log
+                p.standardError = log
+            }
+            do { try p.run() } catch { return "Die Einrichtung ließ sich nicht starten: \(error.localizedDescription)" }
+            p.waitUntilExit()
+            if p.terminationStatus != 0 { return "Die Einrichtung ist fehlgeschlagen. Dafür braucht es einmal eine Internetverbindung." }
+        }
+        try? soll.write(toFile: marke, atomically: true, encoding: .utf8)
+        try? fm.removeItem(atPath: stuetzOrdner + "/uv-cache")
+        return nil
     }
 
     /// Wartet, bis der Server antwortet. Gibt den Port zurück oder nil, wenn er nicht hochkommt.
@@ -175,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         fahreHoch()
         if let ordner = selbsttestOrdner {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 90) { self.schreibeBericht(ordner, ["fehler": "Zeitüberschreitung nach 90 Sekunden"]); exit(2) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 420) { self.schreibeBericht(ordner, ["fehler": "Zeitüberschreitung nach sieben Minuten", "log": logEnde(einrichtungsLog)]); exit(2) }
         }
     }
 
@@ -186,13 +242,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         DispatchQueue.global(qos: .userInitiated).async {
             var port = server.laufenderPort()
             var fehler = ""
+            var beiEinrichtung = false
             if port == nil {
-                do {
-                    try server.starte()
-                    port = server.warteBisBereit(sekunden: 45)
-                    if port == nil { fehler = "Der Server hat nach 45 Sekunden nicht geantwortet." }
-                } catch {
-                    fehler = error.localizedDescription
+                let einrichtung = server.richteEin { text in
+                    DispatchQueue.main.async { self.zeige(seite(titel: "Erste Einrichtung", text: html(text) + "<br><br>Das passiert nur einmal und dauert ein bis drei Minuten. Dafür braucht es Internet.")) }
+                }
+                if let einrichtung = einrichtung {
+                    fehler = einrichtung
+                    beiEinrichtung = true
+                } else {
+                    do {
+                        try server.starte()
+                        port = server.warteBisBereit(sekunden: 90)
+                        if port == nil { fehler = "Der Server hat nach 90 Sekunden nicht geantwortet." }
+                    } catch {
+                        fehler = error.localizedDescription
+                    }
                 }
             }
             DispatchQueue.main.async {
@@ -202,8 +267,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     if selbsttestOrdner != nil, let folge = selbsttestFolge { adresse += "#player=\(folge)" }
                     self.web.load(URLRequest(url: URL(string: adresse)!))
                 } else {
-                    self.zeige(seite(titel: "Podcast-Terminal kann nicht starten.", text: html(fehler) + "<br><br>Die App erwartet das Projekt in <b>\(html(projektOrdner))</b>. Liegt es woanders, die App mit <b>macos/app_bauen.sh</b> neu bauen.", klein: logEnde()))
-                    if let ordner = selbsttestOrdner { self.schreibeBericht(ordner, ["fehler": fehler, "log": logEnde()]); exit(2) }
+                    let hinweis = eigenstaendig ? "Mit <b>Darstellung → Neu laden</b> (⌘R) noch einmal versuchen." : "Die App erwartet das Projekt in <b>\(html(projektOrdner))</b>. Liegt es woanders, die App mit <b>macos/app_bauen.sh</b> neu bauen."
+                    let protokoll = logEnde(beiEinrichtung ? einrichtungsLog : logDatei)
+                    self.zeige(seite(titel: "Podcast-Terminal kann nicht starten.", text: html(fehler) + "<br><br>" + hinweis, klein: protokoll))
+                    if let ordner = selbsttestOrdner { self.schreibeBericht(ordner, ["fehler": fehler, "log": protokoll]); exit(2) }
                 }
             }
         }
@@ -378,7 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     @MainActor
     func selbsttest(_ ordner: String) async {
-        var bericht: [String: Any] = ["server_von_app_gestartet": server.gehoertUns, "port": server.port, "projekt": projektOrdner]
+        var bericht: [String: Any] = ["server_von_app_gestartet": server.gehoertUns, "port": server.port, "eigenstaendig": eigenstaendig, "programm": appOrdner, "daten": datenOrdner]
         // Findet WebKit die beiden Methoden nicht, öffnet sich kein Datei-Dialog und fremde Links landen im Fenster statt im Browser.
         bericht["datei_dialog_angebunden"] = responds(to: NSSelectorFromString("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:"))
         bericht["seitenregeln_angebunden"] = responds(to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:"))
@@ -391,7 +458,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         out.schrift_geladen = document.fonts.check('16px VT323');
         out.lampenzeile = (document.querySelector('#lampen') || {}).textContent || '';
         const st = await (await fetch('/api/status')).json();
-        out.status = { version: st.version, ffmpeg: st.ffmpeg, llm: st.llm, tts: st.tts };
+        out.status = { version: st.version, ffmpeg: st.ffmpeg, llm: st.llm, tts: st.tts, einrichtung_noetig: st.einrichtung_noetig, lokal_verfuegbar: st.lokal_verfuegbar, data_dir: st.data_dir };
+        out.ansicht = (document.querySelector('.kopf h2') || {}).textContent || '';
         out.sendungen_im_archiv = (await (await fetch('/api/podcasts')).json()).length;
         const start = document.querySelector('#b-start');
         out.player_offen = !!start;

@@ -20,10 +20,17 @@ PRICE_IN_PER_MTOK = 4.0
 PRICE_OUT_PER_MTOK = 20.0
 
 DEFAULTS: dict = {
-    "llm_backend": "api",  # "api" = Anthropic-API mit Schlüssel aus dem Schlüsselbund, "cli" = Claude-Abo über die claude-CLI
+    # Wer das Skript schreibt: "cli" = Claude-Abo über Claude Code, "api" = Claude mit Anthropic-Schlüssel,
+    # "openai" = GPT mit OpenAI-Schlüssel, "qwen" = Qwen mit dem Alibaba-Schlüssel der Stimmen
+    "llm_backend": "api",
     "llm_model": "claude-opus-5-5",
     "llm_effort": "medium",
-    "keychain_service": "destill-anthropic-api-key",
+    # Namen der Einträge im macOS-Schlüsselbund. Die Schlüssel selbst stehen nie in einer Datei.
+    "keychain_service": "podcast-terminal-anthropic",
+    "openai_keychain_service": "podcast-terminal-openai",
+    "openai_base_url": "https://api.openai.com/v1",
+    "openai_model": "gpt-6.2-sol",
+    "qwen_model": "qwen-max",
     # "dashscope" = Qwen-TTS über Alibaba Cloud (in Sekunden fertig)
     # "mlx_clone" = Qwen3-TTS lokal mit den entworfenen deutschen Stimmen aus voices/ (nichts verlässt den Rechner, langsam)
     # "mlx_custom" = Qwen3-TTS lokal mit den mitgelieferten Stimmen (auf Deutsch mit starkem Akzent), "mock" = Testtöne (SIMULIERT)
@@ -31,7 +38,7 @@ DEFAULTS: dict = {
     "tts_model": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit",
     "tts_model_clone": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit",
     "tts_language": "German",
-    "dashscope_keychain_service": "destill-dashscope-sg-api-key",
+    "dashscope_keychain_service": "podcast-terminal-qwen",
     "dashscope_host": "https://dashscope-intl.aliyuncs.com",
     # Sprechtempo und Rechenzeit je Audiosekunde, getrennt nach lokal und Cloud; die App führt beides nach jeder Sendung nach
     "words_per_minute": 140,

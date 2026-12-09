@@ -1,14 +1,17 @@
-"""Zugriff auf Claude: entweder Anthropic-API (Schlüssel aus dem macOS-Schlüsselbund) oder Claude-Abo über die claude-CLI.
+"""Wer das Skript schreibt: Claude (Abo über Claude Code oder Anthropic-Schlüssel), GPT (OpenAI-Schlüssel) oder Qwen (Alibaba-Schlüssel).
 
-Der API-Schlüssel wird nur im Arbeitsspeicher gehalten und nie geloggt oder gespeichert.
+Schlüssel kommen aus dem macOS-Schlüsselbund, bleiben im Arbeitsspeicher und werden nie geloggt oder gespeichert.
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
@@ -53,14 +56,28 @@ def api_key_present(service: str) -> tuple[bool, str]:
     return False, "nicht gefunden"
 
 
+NAMEN = {"cli": "Claude (Abo)", "api": "Claude", "openai": "GPT", "qwen": "Qwen"}
+
+
 def status(settings: dict) -> dict:
     found, source = api_key_present(settings.get("keychain_service", ""))
+    cli = bool(claude_cli_path())
+    keys = {
+        "anthropic": found,
+        "openai": keychain.exists(settings.get("openai_keychain_service", "")),
+        "qwen": keychain.exists(settings.get("dashscope_keychain_service", "")),
+    }
+    backend = settings.get("llm_backend")
     return {
         "api_key_found": found,
         "api_key_source": source,
-        "cli_found": bool(claude_cli_path()),
-        "backend": settings.get("llm_backend"),
-        "model": settings.get("llm_model"),
+        "cli_found": cli,
+        "keys": keys,
+        # bereit heißt: Für den gewählten Weg ist alles da. Ob der Schlüssel gilt, zeigt erst "Zugang prüfen".
+        "ready": {"cli": cli, "api": found, "openai": keys["openai"], "qwen": keys["qwen"]}.get(backend, False),
+        "backend": backend,
+        "name": NAMEN.get(backend, "?"),
+        "model": {"openai": settings.get("openai_model"), "qwen": settings.get("qwen_model")}.get(backend, settings.get("llm_model")),
         "effort": settings.get("llm_effort"),
     }
 
@@ -76,7 +93,64 @@ def complete(
     backend = settings.get("llm_backend", "api")
     if backend == "cli":
         return _complete_cli(system, user, settings)
+    if backend == "openai":
+        return _complete_chat(system, user, settings.get("openai_base_url", ""), settings.get("openai_keychain_service", ""), settings.get("openai_model", ""), "openai", "OpenAI")
+    if backend == "qwen":
+        base = str(settings.get("dashscope_host", "")).rstrip("/") + "/compatible-mode/v1"
+        return _complete_chat(system, user, base, settings.get("dashscope_keychain_service", ""), settings.get("qwen_model", ""), "qwen", "Alibaba")
     return _complete_api(system, user, max_tokens, settings, on_progress)
+
+
+def check(settings: dict) -> dict:
+    """Kleiner echter Aufruf über den gewählten Weg: zeigt, ob Zugang und Modellname stimmen."""
+    res = complete("Du antwortest immer nur mit dem einen Wort OK.", "Antworte mit OK.", 2000, settings)
+    return {"ok": True, "backend": res["backend"], "antwort": res["text"].strip()[:40]}
+
+
+def _ssl_context() -> ssl.SSLContext:
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def _complete_chat(system: str, user: str, base_url: str, service: str, model: str, backend: str, anbieter: str) -> dict:
+    """Chat-Schnittstelle nach OpenAI-Muster; so sprechen OpenAI und Alibaba (Qwen)."""
+    key = keychain.read(service)
+    if not key:
+        raise LLMError(f"Für {anbieter} ist noch kein Schlüssel hinterlegt. Unter Einstellungen, Zugänge eintragen.")
+    if not base_url.startswith("https://") or not model:
+        raise LLMError(f"Für {anbieter} fehlt die Adresse oder der Modellname.")
+    body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=1200, context=_ssl_context()) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read() or b"{}")
+            detail = (detail.get("error") or {}).get("message") or detail.get("message") or ""
+        except ValueError:
+            detail = ""
+        if exc.code == 401:
+            raise LLMError(f"{anbieter} lehnt den Schlüssel ab (401).") from exc
+        raise LLMError(f"{anbieter} meldet Fehler {exc.code}: {str(detail)[:300]}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise LLMError(f"{anbieter} ist nicht erreichbar: {type(exc).__name__}") from exc
+    choice = (data.get("choices") or [{}])[0]
+    text = (choice.get("message") or {}).get("content") or ""
+    if choice.get("finish_reason") == "length":
+        raise LLMError("Die Antwort wurde am Token-Limit abgeschnitten. Kürzere Zieldauer wählen oder weniger Kontext laden.")
+    if not text.strip():
+        raise LLMError(f"{anbieter} hat eine leere Antwort geliefert (Modell {model}).")
+    usage = data.get("usage") or {}
+    return {"text": text, "input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0), "backend": backend, "cost_usd": 0.0}
 
 
 def _complete_api(system, user, max_tokens, settings, on_progress) -> dict:
@@ -84,7 +158,7 @@ def _complete_api(system, user, max_tokens, settings, on_progress) -> dict:
     if not key:
         raise LLMError(
             "Kein Anthropic-API-Schlüssel gefunden. Erwartet wird der Schlüsselbund-Eintrag "
-            f"„{settings.get('keychain_service')}“. Alternativ unter System auf das Claude-Abo umstellen."
+            f"„{settings.get('keychain_service')}“. Unter Einstellungen, Zugänge eintragen oder einen anderen Weg wählen."
         )
     try:
         import anthropic
@@ -131,7 +205,7 @@ def _complete_api(system, user, max_tokens, settings, on_progress) -> dict:
 def _complete_cli(system, user, settings) -> dict:
     cli = claude_cli_path()
     if not cli:
-        raise LLMError("Die claude-CLI wurde nicht gefunden. Unter System auf die Anthropic-API umstellen.")
+        raise LLMError("Claude Code wurde auf diesem Mac nicht gefunden. Unter Einstellungen, Zugänge einen anderen Weg wählen.")
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     cmd = [
         cli, "-p",

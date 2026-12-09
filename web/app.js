@@ -13,7 +13,7 @@ const S = {
   gen: { topic: '', format: 'ausfuehrlich', minutes: 5 },
   job: null, jobTimer: null, resultId: null,
   ep: null, tab: 'skript', mehr: false,
-  voices: null, probe: {},
+  voices: null, probe: {}, pruef: {},
 };
 
 const HOSTS = { MARA: 'Mara', JONAS: 'Jonas' };
@@ -96,13 +96,13 @@ function zeichneLampen() {
   const lampe = (an, text) => `<span class="lampe ${an ? 'lampe--an' : 'lampe--fehlt'}"><i></i>${esc(text)}</span>`;
   if (!st) { $('#lampen').innerHTML = lampe(false, 'Keine Verbindung zur App'); return; }
   const fehlt = [];
-  if (!st.llm.api_key_found && !st.llm.cli_found) fehlt.push('Kein Zugang zu Claude gefunden');
+  if (!st.llm.ready) fehlt.push('Zugang für das Skript fehlt (Einstellungen)');
   if (!st.tts.ready) fehlt.push(st.tts.engine === 'dashscope' ? 'Alibaba-Schlüssel für die Cloud-Stimmen fehlt' : 'Sprachmodell oder Vorlagenstimmen fehlen auf diesem Rechner');
   if (st.tts.engine === 'mock') fehlt.push('Testtöne statt Stimmen gewählt');
   if (!st.ffmpeg) fehlt.push('ffmpeg fehlt');
   if (st.disk_free_gb < 3) fehlt.push(`Nur noch ${zahl(st.disk_free_gb)} GB frei`);
   const stimmen = { dashscope: 'Qwen-Cloud', mlx_clone: 'Qwen3-TTS auf diesem Rechner', mlx_custom: 'Qwen3-TTS auf diesem Rechner (alte Stimmen)', mock: 'Testtöne' }[st.tts.engine];
-  $('#lampen').innerHTML = fehlt.length ? fehlt.map((t) => lampe(false, t)).join('') : lampe(true, `Bereit. Skript: Claude, Stimmen: ${stimmen}`);
+  $('#lampen').innerHTML = fehlt.length ? fehlt.map((t) => lampe(false, t)).join('') : lampe(true, `Bereit. Skript: ${st.llm.name}, Stimmen: ${stimmen}`);
 }
 
 function zeichneTasten() {
@@ -175,7 +175,7 @@ function stimmenWahl() {
   const e = st.tts.engine;
   return `
     <label><input type="radio" class="kreuz" name="gen-tts" value="dashscope" ${e === 'dashscope' ? 'checked' : ''}><span>Cloud, fertig in etwa ${minuten('dashscope')} Minuten</span></label>
-    <label><input type="radio" class="kreuz" name="gen-tts" value="mlx_clone" ${e === 'mlx_clone' ? 'checked' : ''}><span>Lokal auf diesem Rechner, etwa ${minuten('mlx_clone')} Minuten</span></label>
+    ${st.lokal_verfuegbar ? `<label><input type="radio" class="kreuz" name="gen-tts" value="mlx_clone" ${e === 'mlx_clone' ? 'checked' : ''}><span>Lokal auf diesem Rechner, etwa ${minuten('mlx_clone')} Minuten</span></label>` : ''}
     ${e === 'mock' ? '<label><input type="radio" class="kreuz" name="gen-tts" value="mock" checked><span>Testtöne (in den Einstellungen gewählt)</span></label>' : ''}`;
 }
 
@@ -385,7 +385,7 @@ function vReiter() {
   if (S.tab === 'quellen') {
     const l = ep.llm || {};
     return `<ul class="fakten">${(ep.kontext || []).map((c, i) => `<li><span class="marke">K${i + 1} ${ARTEN[c.kind] || esc(c.kind)}</span>${esc(c.title)}<q>${esc(c.origin || '')}</q></li>`).join('') || '<li>Kein Kontext.</li>'}</ul>
-      <p class="leise klein" style="margin-top:14px">Skript: ${esc(l.model || '')} über ${l.backend === 'cli' ? 'Claude-Abo' : 'Anthropic-API'}, Effort ${esc(l.effort || '')}${l.cost_usd ? `, rund ${String(l.cost_usd.toFixed(2)).replace('.', ',')} US-Dollar` : ''}.
+      <p class="leise klein" style="margin-top:14px">Skript: ${esc(l.model || '')} (${esc(l.name || (l.backend === 'cli' ? 'Claude-Abo' : 'Claude'))})${l.cost_usd ? `, rund ${String(l.cost_usd.toFixed(2)).replace('.', ',')} US-Dollar` : ''}.
       ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : ep.audio.ort === 'cloud' ? 'Qwen-Cloud' : 'Qwen3-TTS lokal'}, Mara ${esc(ep.audio.sprecher.MARA)}, Jonas ${esc(ep.audio.sprecher.JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
   }
   return `<ol class="skript" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}"><b>${HOSTS[t.sprecher]}</b><span>${esc(t.text)}${(t.fakten || []).map((f) => `<sup>${esc(f)}</sup>`).join('')}</span></li>`).join('')}</ol>`;
@@ -437,10 +437,22 @@ async function ladeEpisode(id, wechseln = true) {
 }
 
 // ---------- Ansicht: System ----------
+function schluesselFeld(dienst, titel, da) {
+  return `<form data-form="zugang" data-dienst="${dienst}" class="reihe reihe--feld">
+      <input type="password" autocomplete="off" spellcheck="false" aria-label="${titel}" placeholder="${da ? 'Hinterlegt. Zum Ersetzen neuen Schlüssel einfügen' : titel + ' einfügen'}" required>
+      <button class="knopf" type="submit">${da ? 'Ersetzen' : 'Hinterlegen'}</button>
+    </form>`;
+}
+
+function modellFeld(feld, wert) {
+  return `<label class="feld"><span>Modellname, wie ihn der Anbieter nennt</span><input type="text" data-modell="${feld}" value="${esc(wert || '')}" spellcheck="false"></label>`;
+}
+
 function vSystem() {
   const st = S.status, se = S.settings, vo = S.voices;
   if (!st || !se || !vo) return '<div class="kopf"><h2>Einstellungen</h2><p>Die App antwortet nicht.</p></div>';
   const cloud = se.tts_engine === 'dashscope';
+  const k = st.llm.keys;
   const probe = (key) => `<div class="reihe"><button class="knopf knopf--klein" data-act="probe" data-id="${key}">Stimmprobe ${HOSTS[key]}</button>
         ${S.probe[key] ? `<button class="knopf knopf--klein knopf--still" data-act="probe-hoeren" data-id="${key}">Nochmal hören</button>` : ''}
         <span class="leise klein" data-probe="${key}"></span></div>`;
@@ -452,22 +464,39 @@ function vSystem() {
         <select data-stimme="${key}" data-feld="cloud_rate">${[[0.8, 'deutlich langsamer'], [0.85, 'langsamer'], [0.9, 'etwas langsamer'], [0.95, 'eine Spur langsamer'], [1, 'wie die Stimme selbst'], [1.05, 'eine Spur schneller'], [1.1, 'etwas schneller']].map(([v, l]) => `<option value="${v}" ${+se.hosts[key].cloud_rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       ${probe(key)}
     </div>`;
-  return `
-    <div class="kopf"><h2>Einstellungen</h2></div>
+  const stimmenTeil = `
     <h3>Stimmen</h3>
     <fieldset><div class="dauer dauer--spalte">
       <label><input type="radio" class="kreuz" name="sys-tts" value="dashscope" ${cloud ? 'checked' : ''}><span>Cloud: fertig in Sekunden. Der Text jeder Zeile geht dafür an Alibaba Cloud in Singapur.</span></label>
-      <label><input type="radio" class="kreuz" name="sys-tts" value="mlx_clone" ${se.tts_engine === 'mlx_clone' ? 'checked' : ''}><span>Lokal: der Mac rechnet die Stimmen selbst, kein Text geht an Alibaba. Zwei entworfene deutsche Stimmen, braucht etwa das ${String(st.rtf.lokal).replace('.', ',')}-Fache der Audiodauer.</span></label>
+      ${st.lokal_verfuegbar ? `<label><input type="radio" class="kreuz" name="sys-tts" value="mlx_clone" ${se.tts_engine === 'mlx_clone' ? 'checked' : ''}><span>Lokal: der Mac rechnet die Stimmen selbst, kein Text geht an Alibaba. Zwei entworfene deutsche Stimmen, braucht etwa das ${String(st.rtf.lokal).replace('.', ',')}-Fache der Audiodauer.</span></label>` : ''}
       <label><input type="radio" class="kreuz" name="sys-tts" value="mock" ${se.tts_engine === 'mock' ? 'checked' : ''}><span>Testtöne statt Stimmen, zum Ausprobieren.</span></label>
     </div></fieldset>
     ${se.tts_engine === 'mock' ? '' : `<div class="zweispaltig">${host('MARA', 'f')}${host('JONAS', 'm')}</div>`}
-
-    <h3>Skript</h3>
-    <fieldset><legend>Zugang zu Claude Opus 5.5</legend><div class="dauer dauer--spalte">
-      <label><input type="radio" class="kreuz" name="sys-backend" value="api" ${se.llm_backend === 'api' ? 'checked' : ''}><span>Anthropic-API mit dem Schlüssel aus dem Schlüsselbund (${st.llm.api_key_found ? 'gefunden' : 'nicht gefunden'})</span></label>
-      <label><input type="radio" class="kreuz" name="sys-backend" value="cli" ${se.llm_backend === 'cli' ? 'checked' : ''}><span>Claude-Abo über die claude-CLI (${st.llm.cli_found ? 'gefunden' : 'nicht gefunden'})</span></label>
+`;
+  const zugangTeil = `
+    <h3>Zugänge</h3>
+    ${st.einrichtung_noetig ? '<p class="marke marke--voll">EINRICHTUNG</p><p>Wähle, wer das Skript schreibt, und hinterlege den Schlüssel für die Stimmen. Danach kann es losgehen.</p>' : ''}
+    <fieldset><legend>Wer schreibt das Skript?</legend><div class="dauer dauer--spalte">
+      <label><input type="radio" class="kreuz" name="sys-backend" value="cli" ${se.llm_backend === 'cli' ? 'checked' : ''}><span>Claude über dein Abo. Dafür muss Claude Code auf diesem Mac angemeldet sein (${st.llm.cli_found ? 'gefunden' : 'nicht gefunden'}).</span></label>
+      <label><input type="radio" class="kreuz" name="sys-backend" value="api" ${se.llm_backend === 'api' ? 'checked' : ''}><span>Claude mit eigenem Anthropic-Schlüssel (${k.anthropic ? 'hinterlegt' : 'fehlt'}).</span></label>
+      <label><input type="radio" class="kreuz" name="sys-backend" value="openai" ${se.llm_backend === 'openai' ? 'checked' : ''}><span>GPT mit eigenem OpenAI-Schlüssel (${k.openai ? 'hinterlegt' : 'fehlt'}).</span></label>
+      <label><input type="radio" class="kreuz" name="sys-backend" value="qwen" ${se.llm_backend === 'qwen' ? 'checked' : ''}><span>Qwen mit dem Alibaba-Schlüssel, der auch die Stimmen spricht (${k.qwen ? 'hinterlegt' : 'fehlt'}).</span></label>
     </div></fieldset>
+    ${se.llm_backend === 'api' ? schluesselFeld('anthropic', 'Anthropic-Schlüssel', k.anthropic) : ''}
+    ${se.llm_backend === 'openai' ? schluesselFeld('openai', 'OpenAI-Schlüssel', k.openai) + modellFeld('openai_model', se.openai_model) : ''}
+    ${se.llm_backend === 'qwen' ? modellFeld('qwen_model', se.qwen_model) : ''}
+    <div class="reihe"><button class="knopf knopf--klein" data-act="pruefen" data-id="skript">Zugang für das Skript prüfen</button><span class="leise klein" data-pruef="skript">${esc(S.pruef.skript || '')}</span></div>
 
+    ${cloud || se.llm_backend === 'qwen' ? `<fieldset><legend>Schlüssel für die Cloud-Stimmen</legend>
+      ${schluesselFeld('qwen', 'Alibaba-Schlüssel (Model Studio, Region Singapur)', k.qwen)}
+      <div class="reihe"><button class="knopf knopf--klein" data-act="pruefen" data-id="stimmen">Stimmen prüfen</button><span class="leise klein" data-pruef="stimmen">${esc(S.pruef.stimmen || '')}</span></div>
+    </fieldset>` : ''}
+    <p class="leise klein">Schlüssel liegen im macOS-Schlüsselbund, nicht in einer Datei. Die App zeigt sie nie wieder an.</p>
+`;
+  // Solange die Einrichtung offen ist, stehen die Zugänge oben
+  return `
+    <div class="kopf"><h2>Einstellungen</h2></div>
+    ${st.einrichtung_noetig ? zugangTeil + stimmenTeil : stimmenTeil + zugangTeil}
     <details class="klappe"><summary>Schlüsselbund und Speicherort</summary>
       <form data-form="schluessel">
         <label class="feld"><span>Schlüsselbund-Eintrag mit dem Anthropic-Schlüssel</span><input type="text" id="sys-dienst" value="${esc(se.keychain_service)}"></label>
@@ -558,6 +587,12 @@ const AKTION = {
   probe: async (key) => {
     try { const job = await api('/api/voices/sample', { json: { host: key } }); beobachte(job); zeichneProbe(); } catch (e) { fehler(e); }
   },
+  pruefen: async (was, e, el) => {
+    el.disabled = true; S.pruef[was] = 'Prüfe … das kann bis zu einer Minute dauern.'; zeichne();
+    try { const r = await api('/api/zugang/pruefen', { json: { was } }); S.pruef[was] = (r.ok ? 'In Ordnung. ' : 'Fehlgeschlagen. ') + r.text; }
+    catch (err) { S.pruef[was] = 'Fehlgeschlagen. ' + (err.message || err); }
+    await ladeStatus(); zeichne();
+  },
   'probe-hoeren': (key) => { const a = $('#probe'); a.src = `/api/voices/sample/${S.probe[key]}`; a.play().catch(() => {}); },
 };
 
@@ -576,7 +611,8 @@ document.addEventListener('change', (e) => {
   else if (t.name === 'format') S.gen.format = t.value;
   else if (t.name === 'minutes') { S.gen.minutes = +t.value; $('#stimmen-wahl').innerHTML = stimmenWahl(); }
   else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value });
-  else if (t.name === 'sys-backend') stelleEin({ llm_backend: t.value }, 'KI-Zugang umgestellt.');
+  else if (t.name === 'sys-backend') stelleEin({ llm_backend: t.value }, 'Umgestellt.').then(() => { S.pruef.skript = ''; zeichne(); });
+  else if (t.dataset.modell) stelleEin({ [t.dataset.modell]: t.value.trim() }, 'Modellname übernommen.');
   else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
   else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { [t.dataset.feld]: t.dataset.feld === 'cloud_rate' ? +t.value : t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung so.`);
   else if (t.id === 'datei-wahl') { ladeDateien(t.files); t.value = ''; }
@@ -599,6 +635,11 @@ document.addEventListener('submit', async (e) => {
     } else if (f.dataset.form === 'text') {
       const c = await api('/api/contexts/text', { json: { title: $('#text-titel').value, text: $('#text-inhalt').value } });
       S.selected.add(c.id); await ladeKontexte(); zeichne(); sag(`Gespeichert: ${c.title}`);
+    } else if (f.dataset.form === 'zugang') {
+      const feld = $('input', f);
+      await api('/api/zugang/schluessel', { json: { dienst: f.dataset.dienst, schluessel: feld.value.trim() } });
+      feld.value = '';
+      await ladeStatus(); zeichne(); sag('Schlüssel im Schlüsselbund hinterlegt.');
     } else if (f.dataset.form === 'schluessel') {
       await stelleEin({ keychain_service: $('#sys-dienst').value.trim(), dashscope_keychain_service: $('#sys-dienst-cloud').value.trim() }, 'Einträge übernommen.'); zeichne();
     }
@@ -648,6 +689,7 @@ async function hochfahren() {
   if (ziel.startsWith('player=')) await ladeEpisode(ziel.slice(7));
   else if (['kontext', 'generator', 'archiv', 'system'].includes(ziel)) zeige(ziel);
   else if (S.job && S.job.kind !== 'stimmprobe') zeige('generator');
+  else if (S.status && S.status.einrichtung_noetig) zeige('system');
   else zeige(S.contexts.length || !S.podcasts.length ? 'kontext' : 'archiv');
   setTimeout(schluss, ruhig ? 0 : 250);
 }

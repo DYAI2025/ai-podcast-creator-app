@@ -1,11 +1,13 @@
 """Lokaler Webserver: liefert die Oberfläche und die API. Lauscht nur auf 127.0.0.1."""
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -47,7 +49,10 @@ def status():
         "data_dir": str(config.DATA_DIR),
         "disk_free_gb": round(shutil.disk_usage(config.DATA_DIR).free / 1e9, 1),
         "ffmpeg": bool(audio.ffmpeg_path()),
-        "llm": llm.status(s),
+        "llm": (wer := llm.status(s)),
+        # lokale Stimmen gibt es nur, wenn die Bausteine dafür installiert sind (die eigenständige Mac-App lässt sie weg)
+        "lokal_verfuegbar": importlib.util.find_spec("mlx_audio") is not None,
+        "einrichtung_noetig": not (wer["ready"] and _tts_ready(s)),
         "tts": {
             "engine": s["tts_engine"],
             # bereit heißt: Cloud-Schlüssel vorhanden, lokales Modell im Cache oder Testtöne gewählt
@@ -268,11 +273,65 @@ def settings_post(body: dict):
                 host["cloud_rate"] = cloud_tts.tempo_wert(float(host["cloud_rate"]))
             except (TypeError, ValueError):
                 raise HTTPException(422, "Ungültiges Sprechtempo.") from None
-    if body.get("llm_backend") not in (None, "api", "cli"):
+    if body.get("llm_backend") not in (None, "api", "cli", "openai", "qwen"):
         raise HTTPException(422, "Unbekannter KI-Zugang.")
     if body.get("tts_engine") not in (None, "dashscope", "mlx_clone", "mlx_custom", "mock"):
         raise HTTPException(422, "Unbekannte Sprachausgabe.")
     return config.save_settings(body)
+
+
+# ---------- Zugänge: Schlüssel hinterlegen und prüfen ----------
+
+DIENSTE = {"anthropic": "keychain_service", "openai": "openai_keychain_service", "qwen": "dashscope_keychain_service"}
+
+
+class KeyIn(BaseModel):
+    dienst: str
+    schluessel: str
+
+
+class CheckIn(BaseModel):
+    was: str
+
+
+@app.post("/api/zugang/schluessel")
+def zugang_schluessel(body: KeyIn):
+    """Legt den Schlüssel im macOS-Schlüsselbund ab. Er wird nie in eine Datei geschrieben und nie zurückgegeben."""
+    feld = DIENSTE.get(body.dienst)
+    if not feld:
+        raise HTTPException(422, "Unbekannter Dienst.")
+    try:
+        ok = keychain.write(config.load_settings()[feld], body.schluessel.strip())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if not ok:
+        raise HTTPException(500, "Der Schlüsselbund hat den Eintrag nicht angenommen.")
+    return {"ok": True}
+
+
+@app.delete("/api/zugang/schluessel/{dienst}")
+def zugang_schluessel_entfernen(dienst: str):
+    feld = DIENSTE.get(dienst)
+    if not feld:
+        raise HTTPException(422, "Unbekannter Dienst.")
+    return {"ok": keychain.delete(config.load_settings()[feld])}
+
+
+@app.post("/api/zugang/pruefen")
+def zugang_pruefen(body: CheckIn):
+    """Ein kleiner echter Aufruf: zeigt, ob Schlüssel, Modellname und Netz zusammenpassen."""
+    s = config.load_settings()
+    try:
+        if body.was == "skript":
+            llm.check(s)
+            return {"ok": True, "text": f"Zugang funktioniert: {llm.status(s)['name']}, Modell {llm.status(s)['model']}."}
+        if body.was == "stimmen":
+            with tempfile.TemporaryDirectory(prefix="podcreator-probe-") as tmp:
+                cloud_tts.CloudWorker(s).synth("Das ist ein Test.", s["hosts"]["MARA"]["cloud_voice"], "", "German", str(Path(tmp) / "probe.wav"))
+            return {"ok": True, "text": "Zugang funktioniert: Die Cloud-Stimmen antworten."}
+    except (llm.LLMError, cloud_tts.CloudError) as exc:
+        return {"ok": False, "text": str(exc)}
+    raise HTTPException(422, "Unbekannte Prüfung.")
 
 
 class SampleIn(BaseModel):

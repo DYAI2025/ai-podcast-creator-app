@@ -1,31 +1,50 @@
-# AI Podcast Creator
+# Podcast-Terminal
 
-Lokale App für den Mac: Kontexte laden, Claude schreibt daraus ein Gespräch für zwei Hosts,
-Qwen3-TTS spricht es auf dem Rechner ein. Am Ende steht eine MP3, abspielbar in der App und als Datei im Ordner.
+Eine Mac-App, die aus deinen eigenen Quellen einen Podcast macht: Texte, PDFs oder YouTube-Links laden, ein Sprachmodell
+schreibt daraus ein belegtes Gespräch für zwei Hosts, Qwen-TTS spricht es ein. Am Ende steht eine MP3, abspielbar in der
+App und als Datei auf deinem Rechner.
 
-## Starten
+## Installieren (ohne Entwicklerwerkzeuge)
 
-Doppelklick auf `Podcast-Terminal starten.command`. Die App öffnet sich im Browser unter `http://127.0.0.1:8791/`
-(ist der Port belegt, nimmt sie den nächsten freien). Das Terminal-Fenster offen lassen; `Ctrl+C` beendet die App.
+Voraussetzung: ein Mac mit Apple-Chip (M1 oder neuer) und macOS 13 oder neuer.
 
-## Was sie braucht
+1. Unter „Releases" die Datei `Podcast-Terminal-<Version>-mac-arm64.zip` laden, entpacken und die App in „Programme" ziehen.
+2. Beim ersten Öffnen meldet macOS, dass es die App nicht prüfen konnte, weil sie nicht über ein Apple-Entwicklerkonto
+   signiert ist. Freigeben unter Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen".
+3. Die App richtet sich beim ersten Start selbst ein: Sie lädt Python und die nötigen Bausteine (rund 150 MB, ein bis
+   drei Minuten, dafür braucht es Internet).
+4. Danach öffnet sich „Einstellungen → Zugänge". Dort wählst du, wer das Skript schreibt, und hinterlegst deine Schlüssel.
 
-- macOS auf Apple Silicon, Python 3.12, `uv`, `ffmpeg`
-- Für das Skript einen der beiden Zugänge:
-  - Anthropic-API: Schlüssel im macOS-Schlüsselbund (Standard-Eintrag `destill-anthropic-api-key`)
-  - Claude-Abo: installierte `claude`-CLI
-- Für die Stimmen eine der beiden Sprachausgaben (wählbar im Generator und unter Einstellungen):
-  - **Cloud** (Standard): Qwen-TTS über Alibaba Cloud, Schlüssel der Region Singapur im Schlüsselbund (Standard-Eintrag
-    `destill-dashscope-sg-api-key`). Standardstimmen: Long An Lingxin (Mara) und Xu Nanchuan (Jonas), beide mit Regie je Zeile.
-    Eine Zeile ist in rund 4 Sekunden fertig. Der Text jeder Zeile geht dafür an `dashscope-intl.aliyuncs.com`;
-    in der Region Frankfurt gibt es die Sprachmodelle nicht.
-  - **Lokal**: Qwen3-TTS Base (`mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit` im Hugging-Face-Cache) spricht mit zwei
-    Vorlagenstimmen aus `voices/`. Die Vorlagen wurden einmal mit Qwen3-TTS VoiceDesign als deutsche Stimmen entworfen.
-    Für die Stimmen verlässt dann nichts den Rechner (das Skript schreibt weiterhin Claude); die Rechenzeit liegt auf dem M1 bei etwa dem 6-Fachen der Audiodauer (zwei Stimmproben, 09.12.2026).
+### Zugänge
+
+| Wofür | Möglichkeiten |
+|---|---|
+| Skript | Claude über dein Abo (Claude Code muss auf dem Mac angemeldet sein), Claude mit Anthropic-Schlüssel, GPT mit OpenAI-Schlüssel oder Qwen mit Alibaba-Schlüssel |
+| Stimmen | Qwen-TTS in der Cloud mit einem Alibaba-Schlüssel (Model Studio, Region Singapur) |
+
+Die Schlüssel legt die App im macOS-Schlüsselbund ab, nie in einer Datei. „Zugang prüfen" macht einen kleinen echten
+Aufruf und zeigt, ob Schlüssel und Modellname stimmen. Ein ChatGPT-Abo lässt sich nicht anschließen, für GPT braucht es
+einen API-Schlüssel. Der Text des Skripts geht an den gewählten Anbieter, der Text jeder Zeile für die Stimmen an
+Alibaba Cloud in Singapur.
+
+Sendungen, Kontexte und Einstellungen liegen unter `~/Library/Application Support/Podcast-Terminal/library`.
+Gespeicherte Sendungen spielen ohne Internet.
+
+## Für Entwickler
+
+Aus dem Quelltext starten: Doppelklick auf `Podcast-Terminal starten.command` (braucht `uv`; legt die Python-Umgebung an
+und öffnet die App im Browser unter `http://127.0.0.1:8791/`). Die volle Bausteinliste `requirements.txt` enthält auch
+die lokalen Stimmen:
+
+- **Lokale Stimmen**: Qwen3-TTS Base (`mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit` im Hugging-Face-Cache) spricht mit
+  zwei Vorlagenstimmen aus `voices/`. Für die Stimmen verlässt dann nichts den Rechner; die Rechenzeit liegt auf einem
+  M1 bei etwa dem Vier- bis Sechsfachen der Audiodauer. Die eigenständige App lässt diese Bausteine weg.
+- Namen der Schlüsselbund-Einträge und die Modellnamen stehen in `podcreator/config.py` und lassen sich in den
+  Einstellungen ändern.
 
 ## Als Mac-App
 
-`macos/app_bauen.sh` baut die App „Podcast-Terminal" und legt sie nach `/Applications`. Sie hat ein eigenes Fenster,
+`macos/app_bauen.sh` baut die Entwicklerfassung der App und legt sie nach `/Applications`; `macos/app_bauen.sh --verteilbar <Ordner>` baut die eigenständige Fassung samt ZIP zum Weitergeben. Sie hat ein eigenes Fenster,
 ein Menü und ein Dock-Symbol; Terminal und Browser braucht es dann nicht mehr.
 
 - Die App ist eine schlanke Hülle (Swift, rund 200 KB). Programm, Python-Umgebung und Sendungen bleiben in diesem
@@ -95,3 +114,7 @@ Die App führt Rechenzeit und Sprechtempo nach jeder Sendung nach und schätzt d
 ```
 
 Schriften: VT323 und IBM Plex Mono, beide SIL Open Font License (Lizenztexte in `web/fonts/`).
+
+## Lizenz
+
+MIT, siehe `LICENSE`. Fremde Bestandteile und ihre Lizenzen stehen in `DRITTANBIETER.md`.

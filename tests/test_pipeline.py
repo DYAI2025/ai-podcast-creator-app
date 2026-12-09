@@ -145,6 +145,56 @@ def test_pausen_und_redaktionsregeln():
     assert "das gibt unser Material nicht her" in prompts.SYSTEM and "kommen nicht vor" in prompts.SYSTEM
 
 
+def test_zugaenge_schluessel_und_gpt_qwen(monkeypatch):
+    """Schlüssel landen nur im Schlüsselbund (hier ersetzt), GPT und Qwen laufen über dieselbe Chat-Schnittstelle."""
+    import io
+
+    from podcreator import keychain
+
+    bund: dict[str, str] = {}
+    monkeypatch.setattr(keychain, "write", lambda service, secret: bund.__setitem__(service, secret) or True)
+    monkeypatch.setattr(keychain, "exists", lambda service: service in bund)
+    monkeypatch.setattr(keychain, "read", lambda service: bund.get(service))
+    monkeypatch.setattr(llm, "claude_cli_path", lambda: None)
+    config.save_settings({"tts_engine": "dashscope", "llm_backend": "openai"})
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    st = c.get("/api/status").json()
+    assert st["einrichtung_noetig"] is True and st["llm"]["ready"] is False and st["llm"]["name"] == "GPT"
+    assert c.post("/api/zugang/schluessel", json={"dienst": "unbekannt", "schluessel": "abcdefgh1234"}).status_code == 422
+    assert c.post("/api/zugang/schluessel", json={"dienst": "openai", "schluessel": "sk-test-0123456789"}).json() == {"ok": True}
+    assert c.post("/api/zugang/schluessel", json={"dienst": "qwen", "schluessel": "sk-test-qwen-0123456789"}).json() == {"ok": True}
+    assert bund == {"podcast-terminal-openai": "sk-test-0123456789", "podcast-terminal-qwen": "sk-test-qwen-0123456789"}
+    assert "sk-test" not in json.dumps(c.get("/api/settings").json()) + json.dumps(c.get("/api/status").json())
+    st = c.get("/api/status").json()
+    assert st["einrichtung_noetig"] is False and st["llm"]["keys"] == {"anthropic": False, "openai": True, "qwen": True}
+
+    gesendet = []
+
+    def fake_urlopen(req, timeout=0, context=None):
+        gesendet.append((req.full_url, req.headers.get("Authorization"), json.loads(req.data)))
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 9, "completion_tokens": 1}}).encode())
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    r = c.post("/api/zugang/pruefen", json={"was": "skript"}).json()
+    assert r["ok"] is True and "GPT" in r["text"]
+    assert gesendet[-1][0] == "https://api.openai.com/v1/chat/completions" and gesendet[-1][1] == "Bearer sk-test-0123456789" and gesendet[-1][2]["model"] == "gpt-6.2-sol"
+    config.save_settings({"llm_backend": "qwen"})
+    assert c.post("/api/zugang/pruefen", json={"was": "skript"}).json()["ok"] is True
+    assert gesendet[-1][0] == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions" and gesendet[-1][1] == "Bearer sk-test-qwen-0123456789" and gesendet[-1][2]["model"] == "qwen-max"
+    config.save_settings({"llm_backend": "api", "tts_engine": "mock"})
+
+
+def test_schluessel_nur_mit_erlaubten_zeichen():
+    from podcreator import keychain
+
+    for schlecht in ("kurz", 'mit"anfuehrung-0123456789', "mit leerzeichen 0123456789", "zeile\numbruch-0123456789"):
+        try:
+            keychain.write("podcast-terminal-test", schlecht)
+        except ValueError:
+            continue
+        raise AssertionError(f"angenommen: {schlecht!r}")
+
+
 def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     """Die Alibaba-Cloud ist hier durch eine Attrappe ersetzt: geprüft wird, was die App sendet und wie sie die Antwort verarbeitet."""
     import io

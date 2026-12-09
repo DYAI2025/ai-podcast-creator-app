@@ -21,7 +21,12 @@ def ffmpeg_path() -> str | None:
     for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
         if Path(p).exists():
             return p
-    return None
+    try:  # die Mac-App bringt ffmpeg über dieses Paket mit, damit niemand es von Hand installieren muss
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
 
 
 def read_wav(path: str | Path) -> tuple[np.ndarray, int]:

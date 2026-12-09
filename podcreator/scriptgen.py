@@ -125,7 +125,8 @@ def make_script(
 
     # 1) Faktenbasis und Storyboard
     progress("storyboard", 0.0)
-    log(f"Storyboard: {settings.get('llm_model')} über {'Claude-Abo' if settings.get('llm_backend') == 'cli' else 'Anthropic-API'}, Effort {settings.get('llm_effort')}.")
+    wer = llm.status(settings)
+    log(f"Storyboard: {wer['model']} ({wer['name']}).")
     board, usage = _ask_json(
         prompts.SYSTEM,
         prompts.storyboard_prompt(contexts, topic, fmt, minutes, words),
@@ -200,7 +201,8 @@ def make_script(
         },
         "llm": {
             "backend": settings.get("llm_backend"),
-            "model": settings.get("llm_model"),
+            "name": wer["name"],
+            "model": wer["model"],
             "effort": settings.get("llm_effort"),
             **usage_total,
             "cost_usd": round(usage_total["cost_usd"], 4),
