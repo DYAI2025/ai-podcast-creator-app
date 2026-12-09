@@ -119,14 +119,14 @@ def gap_before(prev_text: str | None, text: str, new_beat: bool) -> float:
     """Pause vor einem Beitrag in Sekunden: kurze Einwürfe kommen schnell, neue Abschnitte atmen."""
     if prev_text is None:
         return 0.25
-    if new_beat:
-        return 0.65
     words = len(text.split())
-    if words <= 4:
-        return 0.12
+    if words <= 5:
+        return 0.05  # Einwürfe sitzen fast auf dem Vorredner
+    if new_beat:
+        return 0.5
     if prev_text.rstrip().endswith("?"):
-        return 0.2
-    return 0.3
+        return 0.14
+    return 0.22
 
 
 def to_mp3(wav: str | Path, mp3: str | Path, title: str, bitrate: str = "128k") -> None:

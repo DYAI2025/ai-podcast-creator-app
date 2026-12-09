@@ -82,7 +82,8 @@ def render(
         voice = voice_for(host, settings)
         ins = instruct_for(host, turn.get("regie", ""), settings, regie_lang)
         for j, chunk in enumerate(audio.split_text(turn["text"])):
-            h = hashlib.sha1("|".join((engine, voice, ins, language, chunk)).encode()).hexdigest()
+            tempo = str(cloud_tts.tempo_wert(host.get("cloud_rate"))) if cloud else ""
+            h = hashlib.sha1("|".join((engine, voice, ins, tempo, language, chunk)).encode()).hexdigest()
             plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h))
 
     todo = [p for p in plan if not (index.get(p[1]) == p[5] and (seg_dir / p[1]).exists())]

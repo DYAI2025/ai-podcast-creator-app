@@ -263,6 +263,11 @@ def settings_post(body: dict):
             raise HTTPException(422, "Ungültiger Sprechername.")
         if cv is not None and cv not in cloud_tts.VOICES:
             raise HTTPException(422, "Unbekannte Cloud-Stimme.")
+        if host.get("cloud_rate") is not None:
+            try:
+                host["cloud_rate"] = cloud_tts.tempo_wert(float(host["cloud_rate"]))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "Ungültiges Sprechtempo.") from None
     if body.get("llm_backend") not in (None, "api", "cli"):
         raise HTTPException(422, "Unbekannter KI-Zugang.")
     if body.get("tts_engine") not in (None, "dashscope", "mlx_clone", "mlx_custom", "mock"):

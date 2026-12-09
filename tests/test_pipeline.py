@@ -133,6 +133,18 @@ def test_jeder_startaufruf_der_oberflaeche_hat_eine_route():
     assert ["longanlingxin", "Long An Lingxin, mehrsprachig"] in v["f"] and ["xunanchuan", "Xu Nanchuan, mehrsprachig"] in v["m"]
 
 
+def test_pausen_und_redaktionsregeln():
+    from podcreator import cloud_tts, prompts
+
+    # Einwürfe sitzen dichter als normale Sprecherwechsel, neue Abschnitte bekommen Luft
+    assert audio.gap_before("Das kostet viel.", "Echt jetzt?", False) < audio.gap_before("Das kostet viel.", "Und woher weißt du das so genau, Jonas?", False) < audio.gap_before("x", "Jetzt zu etwas ganz anderem, das mich überrascht hat.", True)
+    assert cloud_tts.tempo_wert(0.2) == 0.75 and cloud_tts.tempo_wert("0.9") == 0.9 and cloud_tts.tempo_wert(None) == 1.0
+    # Die Hosts reden nicht über Lücken im Material, und im Streitgespräch gibt niemand schnell recht
+    p = prompts.script_prompt({"beats": [], "offene_punkte": ["Wer hat gemessen?"]}, [{"id": "F1", "aussage": "x"}], "kontrovers", 5, 700, True, True)
+    assert "Niemand gibt schnell recht" in p and "nicht als Hinweis auf fehlendes Material" in p
+    assert "das gibt unser Material nicht her" in prompts.SYSTEM and "kommen nicht vor" in prompts.SYSTEM
+
+
 def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     """Die Alibaba-Cloud ist hier durch eine Attrappe ersetzt: geprüft wird, was die App sendet und wie sie die Antwort verarbeitet."""
     import io
@@ -181,7 +193,7 @@ def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     assert len(texts) == len(set(texts)), "keine Zeile darf doppelt bezahlt werden"
     mara = [b for _, b, _ in sent if b["model"] == "qwen-audio-3.1-tts-flash"]
     lenn = [b for _, b, _ in sent if b["model"] == "qwen3-tts-flash"]
-    assert mara and all(b["input"]["voice"] == "longanlingxin_v3.1" and b["input"]["language_hints"] == ["de"] and b["input"]["instruction"].startswith("Warme, lebendige") for b in mara)
+    assert mara and all(b["input"]["voice"] == "longanlingxin_v3.1" and b["input"]["language_hints"] == ["de"] and b["input"]["instruction"].startswith("Podcast-Moderatorin im ruhigen") and b["input"]["rate"] == 0.9 for b in mara)
     assert lenn and all("instruction" not in b["input"] and b["input"]["language_type"] == "German" for b in lenn)
     assert "geheim" not in (config.PODCAST_DIR / ep["id"] / "episode.json").read_text("utf-8")
     config.save_settings({"tts_engine": "mock", "hosts": {"JONAS": {"cloud_voice": "xunanchuan"}}})

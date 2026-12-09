@@ -447,7 +447,9 @@ function vSystem() {
   const host = (key, sex) => `
     <div>
       ${cloud ? `<label class="feld"><span>${HOSTS[key]}</span>
-        <select data-stimme="${key}" data-feld="cloud_voice">${vo[sex].map(([v, l]) => `<option value="${v}" ${se.hosts[key].cloud_voice === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
+        <select data-stimme="${key}" data-feld="cloud_voice">${vo[sex].map(([v, l]) => `<option value="${v}" ${se.hosts[key].cloud_voice === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="feld"><span>Sprechtempo</span>
+        <select data-stimme="${key}" data-feld="cloud_rate">${[[0.8, 'deutlich langsamer'], [0.85, 'langsamer'], [0.9, 'etwas langsamer'], [0.95, 'eine Spur langsamer'], [1, 'wie die Stimme selbst'], [1.05, 'eine Spur schneller'], [1.1, 'etwas schneller']].map(([v, l]) => `<option value="${v}" ${+se.hosts[key].cloud_rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       ${probe(key)}
     </div>`;
   return `
@@ -576,7 +578,7 @@ document.addEventListener('change', (e) => {
   else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value });
   else if (t.name === 'sys-backend') stelleEin({ llm_backend: t.value }, 'KI-Zugang umgestellt.');
   else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
-  else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { [t.dataset.feld]: t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung mit dieser Stimme.`);
+  else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { [t.dataset.feld]: t.dataset.feld === 'cloud_rate' ? +t.value : t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung so.`);
   else if (t.id === 'datei-wahl') { ladeDateien(t.files); t.value = ''; }
 });
 

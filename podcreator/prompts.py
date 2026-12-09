@@ -11,7 +11,8 @@ FORMATS: dict[str, dict] = {
             "Die Folge prüft das Material, statt es nachzuerzählen. Was wird behauptet, was ist belegt, was fehlt? "
             "Wo sind Annahmen versteckt, wo widerspricht sich etwas, wem nützt eine Darstellung? "
             "Beide Hosts sind neugierig-skeptisch und suchen aktiv nach der stärksten Gegenposition, auch gegen ihre eigene erste Reaktion. "
-            "Am Ende trennen sie sauber: Das ist belegt, das ist plausibel, das bleibt offen."
+            "Sie widersprechen einander, wenn eine Begründung nicht trägt, und lassen sich nicht mit dem ersten Argument abspeisen. "
+            "Am Ende trennen sie in der Sache: Das steht fest, das ist plausibel, das ist die offene Frage."
         ),
     },
     "ausfuehrlich": {
@@ -20,7 +21,9 @@ FORMATS: dict[str, dict] = {
         "anweisung": (
             "Die Folge erklärt das Thema gründlich und in Schichten: erst das große Bild, dann die Mechanik, dann die Details und Folgen. "
             "Jeder Fachbegriff wird beim ersten Auftreten in einem Satz erklärt. Jede abstrakte Aussage bekommt ein konkretes Beispiel oder ein Bild. "
-            "Ein Host führt gerade, der andere fragt so nach, wie ein kluger Hörer nachfragen würde; die Führung wechselt zwischen den Beats."
+            "Ein Host führt gerade, der andere fragt so nach, wie ein kluger Hörer nachfragen würde; die Führung wechselt zwischen den Beats. "
+            "Man hört, dass das Thema die beiden packt: Sie staunen über das, was wirklich erstaunlich ist, bleiben an einem Detail hängen, "
+            "denken laut weiter und stecken einander an. Die Begeisterung kommt aus der Sache, nicht aus Ausrufen."
         ),
     },
     "kontrovers": {
@@ -29,7 +32,10 @@ FORMATS: dict[str, dict] = {
         "anweisung": (
             "Die Hosts übernehmen zwei gegensätzliche, jeweils gut begründbare Positionen zum Thema und sagen den Hörern gleich nach der Begrüßung, "
             "dass sie diese Rollen heute bewusst einnehmen. Jede Position wird in ihrer stärksten Form vertreten (Steelman), mit Belegen aus der Faktenbasis. "
-            "Sie greifen Argumente an, nie die Person. Keine Seite gewinnt durch Rhetorik: Am Ende legen beide die Rollen ab und halten gemeinsam fest, "
+            "Sie greifen Argumente an, nie die Person, und sie streiten mit Temperament: nachhaken, zuspitzen, ein Argument umdrehen, auf einer Antwort bestehen. "
+            "Niemand gibt schnell recht. Ein Zugeständnis gilt einem einzelnen Punkt und kommt mit einem Gegenzug („Gut, der Punkt geht an dich. Aber …“). "
+            "Bis zum letzten Beat hält jeder seine Position; ein „da hast du recht“ ohne Gegenzug kommt davor nicht vor. "
+            "Keine Seite gewinnt durch Rhetorik: Erst im letzten Beat legen beide die Rollen ab und halten fest, "
             "wo sie sich einig sind, was die Belege wirklich hergeben und welche Frage offen bleibt. "
             "Lege im Storyboard im Feld „positionen“ fest, wer was vertritt."
         ),
@@ -41,7 +47,7 @@ Du arbeitest wie eine erfahrene Radioredaktion: erst belegen, dann dramaturgisch
 
 Wahrheit geht vor Wirkung:
 - Tatsachen (Zahlen, Namen, Daten, Zitate, Ursache-Wirkung-Aussagen) stammen ausschließlich aus dem gelieferten Material. Was dort nicht steht, wird nicht behauptet.
-- Lässt das Material eine Frage offen, sagen die Hosts das. Unsicherheit wird benannt, nicht überspielt.
+- Was nicht belegt ist, lassen die Hosts weg, statt darüber zu reden. Sie kommentieren nie die Grenzen ihrer Unterlagen: Sätze wie „das gibt unser Material nicht her“, „das liegt uns nicht vor“ oder „dazu haben wir nichts“ kommen nicht vor. Ist eine Frage in der Sache offen, sagen sie das als Aussage über die Sache („das weiß bisher niemand“, „darüber wird gestritten“) und höchstens ein- bis zweimal pro Folge.
 - Keine Meinungsmache. Die Hosts dürfen einordnen, zweifeln und streiten, aber sie prüfen jede Position gegen die Belege, nennen die stärkste Gegenposition und bestätigen sich nicht bloß gegenseitig. Wertungen sind als Wertungen erkennbar.
 - Bilder und Vergleiche sind erwünscht, bleiben aber als Bild erkennbar („stell dir vor …“) und tarnen sich nie als Tatsache.
 
@@ -105,7 +111,7 @@ AUSGABE, genau dieses JSON-Schema:
 
 HOSTS = """MARA: warm, schnell im Kopf, erzählerisch. Sie findet den menschlichen Zugang, baut Bilder, hakt nach, wenn es zu abstrakt wird. Sie lacht gern und kann im nächsten Satz sehr ernst werden.
 JONAS: neugierig-skeptisch, genau, trockener Humor. Er will es wirklich wissen, rechnet nach, spielt den Advocatus Diaboli und gibt offen zu, wenn ihn etwas überzeugt oder überrascht.
-Die beiden kennen sich lange und mögen sich. Sie fallen sich ins Wort, ziehen sich auf und nehmen einander ernst."""
+Die beiden kennen sich lange und mögen sich. Gerade deshalb schonen sie sich nicht: Sie fallen sich ins Wort, ziehen sich auf, widersprechen direkt und nehmen einander ernst."""
 
 
 def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool, regie_de: bool = False) -> str:
@@ -115,14 +121,14 @@ def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words:
     slim_board = {k: board.get(k) for k in ("titel", "kernfrage", "positionen", "beats") if board.get(k)}
     n_turns = max(16, round(words / 24))
     regie = (
-        'Gib jedem Beitrag im Feld "regie" eine kurze deutsche Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amüsiert, schnell, neckend." oder "Leise, ernst, langsamer werdend.". Wechsle die Regie mit der Stimmung des Beats.'
+        'Gib jedem Beitrag im Feld "regie" eine kurze deutsche Sprechanweisung für die Sprachsynthese, drei bis acht Wörter. Der Grundton ist ein natürliches Gespräch am Tisch, nicht Bühne und nicht Werbung: zum Beispiel "Ruhig, beiläufig, im Gesprächston." oder "Nachdenklich, etwas langsamer." oder "Trocken, mit leichtem Schmunzeln.". Die meisten Beiträge bleiben unaufgeregt; deutlich mehr Energie ("Bestimmt, lässt nicht locker.") bekommen nur die zwei, drei Stellen mit Spannung 5. Keine Anweisungen wie begeistert, euphorisch, dramatisch oder übertrieben betont.'
         if regie_de
         else 'Gib jedem Beitrag im Feld "regie" eine kurze englische Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amused, quick, teasing." oder "Quiet, serious, slowing down.". Wechsle die Regie mit der Stimmung des Beats.'
     )
     grounding = (
         "Alle Tatsachen im Gespräch stammen aus dieser Faktenbasis. Nichts dazuerfinden: keine weiteren Zahlen, Namen, Studien oder Zitate."
         if has_context
-        else "Es gibt kein Quellenmaterial. Bleib bei den notierten Aussagen und sag an passender Stelle offen, was man nachprüfen sollte."
+        else "Es gibt kein Quellenmaterial. Bleib bei den notierten Aussagen; der Hinweis darauf fällt einmal nach der Begrüßung und wird nicht wiederholt."
     )
     return f"""AUFTRAG: Schreibe das vollständige Gespräch der Folge nach dem Storyboard.
 
@@ -136,7 +142,7 @@ FAKTENBASIS (geprüft):
 {fact_lines}
 {grounding}
 
-OFFENE PUNKTE, die die Hosts ehrlich ansprechen dürfen:
+OFFENE PUNKTE (nur zu deiner Orientierung: Hier nichts behaupten. Im Gespräch tauchen sie nicht als Hinweis auf fehlendes Material auf; höchstens einer davon darf gegen Ende als echte offene Frage in der Sache vorkommen):
 {open_points}
 
 STORYBOARD:
@@ -144,10 +150,11 @@ STORYBOARD:
 
 SO KLINGT ES NACH ZWEI MENSCHEN:
 - Ball zuwerfen: Jeder Beitrag nimmt etwas aus dem vorigen auf (ein Wort, ein Bild, eine Frage) und gibt etwas zurück (Nachfrage, Zuspitzung, Widerspruch, Beispiel). Keine zwei Monologe nebeneinander.
-- Rhythmus: Kurze Reaktionen von einem Satz („Moment, was?“, „Okay, das musst du mir erklären.“) wechseln mit Erklärpassagen. Kein Beitrag hat mehr als 65 Wörter. Wird eine Erklärung länger, unterbricht der andere mit einer Frage oder einem Einwand.
+- Rhythmus: Die Beiträge sind sehr ungleich lang. Etwa jeder vierte ist ein Einwurf von ein bis fünf Wörtern („Moment.“, „Echt jetzt?“, „Nee, warte.“, „Und dann?“), dazwischen Reaktionen von einem Satz und Erklärpassagen. Kein Beitrag hat mehr als 65 Wörter. Wird eine Erklärung länger, unterbricht der andere mit einer Frage oder einem Einwand, und der erste nimmt seinen Faden danach wieder auf.
+- Reibung: Die beiden sind nicht ständig einer Meinung. Zustimmung muss man sich verdienen: Auf eine Behauptung folgt öfter „Woher weißt du das?“, „Das reicht mir nicht“ oder ein Gegenbeispiel als ein „Stimmt“. Bestätigungsfloskeln wie „Genau“, „Absolut“, „Guter Punkt“ kommen höchstens zweimal in der ganzen Folge vor.
 - Die Hörer sind dabei: Sprich sie direkt mit du an, am Anfang, an Wendepunkten und am Schluss. Stell ihnen Fragen, lass sie raten, bevor die Auflösung kommt, und sag ihnen, worauf sie gleich achten sollen.
 - Spannung: Halte dich an die Spannungswerte im Storyboard. Wirf Fragen auf, bevor du sie beantwortest. Setz vor Themenwechseln einen kleinen Cliffhanger. Der Wendepunkt muss hörbar sein: Einer der beiden ändert dort erkennbar seine Einschätzung.
-- Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl, Satzbau und Ausrufe. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen.
+- Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und kurze Sätze, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen.
 - Sprechsprache: kurze Sätze, gelegentlich „na ja“, „okay“, „warte mal“, aber sparsam. Keine Schachtelsätze, keine Aufzählungslisten, keine Abkürzungen. Zahlen und Einheiten so ausschreiben, wie man sie spricht („siebzehn Millionen“, „Prozent“, „zum Beispiel“). Fachwörter beim ersten Mal erklären.
 - Die beiden nennen sich gelegentlich beim Namen, aber nicht in jedem Beitrag.
 - Beginne mit dem Cold Open, nicht mit einer Begrüßung. Ende mit einem Gedanken zum Mitnehmen und einer kurzen Verabschiedung beider.

@@ -72,6 +72,14 @@ class CloudError(Exception):
     pass
 
 
+def tempo_wert(wert) -> float:
+    """Sprechtempo auf den Bereich begrenzen, in dem es noch natürlich klingt."""
+    try:
+        return round(min(1.2, max(0.75, float(wert))), 2)
+    except (TypeError, ValueError):
+        return 1.0
+
+
 class CloudWorker:
     """Gleiche Schnittstelle wie der lokale Synthese-Prozess, nur ohne Modell im Speicher."""
 
@@ -86,6 +94,8 @@ class CloudWorker:
         self._key = keychain.read(service)
         if not self._key:
             raise CloudError(f"Kein Alibaba-Schlüssel im Schlüsselbund-Eintrag „{service}“ gefunden.")
+        # Sprechtempo je Stimme, wie es bei den Hosts eingestellt ist
+        self._rates = {h.get("cloud_voice"): tempo_wert(h.get("cloud_rate")) for h in (settings.get("hosts") or {}).values()}
 
     def alive(self) -> bool:
         return True
@@ -96,7 +106,7 @@ class CloudWorker:
     def close(self) -> None:
         pass
 
-    def _request(self, voice: dict, text: str, instruct: str) -> tuple[str, dict]:
+    def _request(self, voice: dict, text: str, instruct: str, rate: float = 1.0) -> tuple[str, dict]:
         if voice["model"] == "qwen3-tts-flash":
             path = "/api/v1/services/aigc/multimodal-generation/generation"
             body = {"model": voice["model"], "input": {"text": text, "voice": voice["voice"], "language_type": "German"}}
@@ -105,6 +115,8 @@ class CloudWorker:
             inp = {"text": text, "voice": voice["voice"], "format": "wav", "sample_rate": 24000, "language_hints": ["de"]}
             if instruct and voice.get("regie"):
                 inp["instruction"] = instruct[:200]
+            if rate != 1.0:
+                inp["rate"] = rate
             body = {"model": voice["model"], "input": inp}
         return self.host + path, body
 
@@ -112,7 +124,7 @@ class CloudWorker:
         voice = VOICES.get(speaker)
         if not voice:
             raise CloudError(f"Die Cloud-Stimme {speaker!r} gibt es nicht.")
-        url, body = self._request(voice, text, instruct)
+        url, body = self._request(voice, text, instruct, self._rates.get(speaker, 1.0))
         t0 = time.time()
         last = ""
         for attempt in range(4):
