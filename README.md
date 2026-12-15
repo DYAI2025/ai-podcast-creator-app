@@ -1,124 +1,45 @@
-# Podcast-Terminal
+# Podcast Terminal
 
-Eine Mac-App, die aus deinen eigenen Quellen einen Podcast macht: Texte, PDFs oder YouTube-Links laden, ein Sprachmodell
-schreibt daraus ein belegtes Gespräch für zwei Hosts, Qwen-TTS spricht es ein. Am Ende steht eine MP3, abspielbar in der
-App und als Datei auf deinem Rechner.
+Podcast Terminal is a macOS app that turns text, PDFs with selectable text, or YouTube transcripts into a two-host podcast. Choose a script provider, generate voices with Qwen-TTS, and play or export the finished MP3. This README describes the published **v0.3.0** build. The app's interface is in German; the English documentation does not change the app.
 
-## Installieren (ohne Entwicklerwerkzeuge)
+## Install the Mac app
 
-Voraussetzung: ein Mac mit Apple-Chip (M1 oder neuer) und macOS 13 oder neuer.
+1. Download [Podcast-Terminal-0.3.0-mac-arm64.zip](https://github.com/DYAI2025/ai-podcast-creator-app/releases/download/v0.3.0/Podcast-Terminal-0.3.0-mac-arm64.zip) from [Release v0.3.0](https://github.com/DYAI2025/ai-podcast-creator-app/releases/tag/v0.3.0), extract it, and move the app to Applications.
+2. The ZIP is for Apple Silicon. Intel Macs and Windows are not supported by this build. The app declares macOS 13 as its minimum; installation on a second Mac and compatibility across macOS versions have not been verified.
+3. The build uses an ad-hoc signature, not an Apple Developer ID signature. If macOS blocks it, first verify you downloaded the intended release. Then use System Settings → Privacy & Security → Open Anyway if that option is available. Do not turn off Gatekeeper.
+4. First launch needs internet access to download Python and dependencies. Then open **Einstellungen → Zugänge** (Settings → Credentials) to configure a script provider and a voice engine.
 
-1. Unter „Releases" die Datei `Podcast-Terminal-<Version>-mac-arm64.zip` laden, entpacken und die App in „Programme" ziehen.
-2. Beim ersten Öffnen meldet macOS, dass es die App nicht prüfen konnte, weil sie nicht über ein Apple-Entwicklerkonto
-   signiert ist. Freigeben unter Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen".
-3. Die App richtet sich beim ersten Start selbst ein: Sie lädt Python und die nötigen Bausteine (rund 150 MB, ein bis
-   drei Minuten, dafür braucht es Internet).
-4. Danach öffnet sich „Einstellungen → Zugänge". Dort wählst du, wer das Skript schreibt, und hinterlegst deine Schlüssel.
+## Providers and privacy
 
-### Zugänge
+| Step | Options |
+| --- | --- |
+| Write the script | Claude via signed-in Claude Code, Claude with an Anthropic API key, GPT with an OpenAI API key, or Qwen with an Alibaba API key. GPT's API path was not validated with a live key for v0.3.0. A ChatGPT subscription does not replace an API key. |
+| Generate voices | Qwen-TTS via Alibaba Cloud Model Studio (Singapore in the published setup), or install the optional local Qwen3-TTS voices using **Lokale Stimmen laden** (Download local voices). Local voice setup requires an initial model download and is substantially slower than cloud TTS on the tested M1. |
 
-| Wofür | Möglichkeiten |
-|---|---|
-| Skript | Claude über dein Abo (Claude Code muss auf dem Mac angemeldet sein), Claude mit Anthropic-Schlüssel, GPT mit OpenAI-Schlüssel oder Qwen mit Alibaba-Schlüssel |
-| Stimmen | Qwen-TTS in der Cloud mit einem Alibaba-Schlüssel (Model Studio, Region Singapur) |
+Credentials entered in the app are stored in the macOS Keychain. Source excerpts used for script generation, prompts and episode text may be sent to the selected script provider. With cloud voices enabled, text to be spoken is sent to Alibaba Cloud. Local voices keep synthesis on the Mac; they do not make the script-generation step local. Avoid sending confidential material to a provider unless you are authorized to do so.
 
-Die Schlüssel legt die App im macOS-Schlüsselbund ab, nie in einer Datei. „Zugang prüfen" macht einen kleinen echten
-Aufruf und zeigt, ob Schlüssel und Modellname stimmen. Ein ChatGPT-Abo lässt sich nicht anschließen, für GPT braucht es
-einen API-Schlüssel. Der Text des Skripts geht an den gewählten Anbieter, der Text jeder Zeile für die Stimmen an
-Alibaba Cloud in Singapur.
+The packaged app keeps its library in `~/Library/Application Support/Podcast-Terminal/library`. You can play saved episodes offline. Cloud generation, fetching YouTube transcripts and first-time downloads require internet access.
 
-Lokale Stimmen ohne Schlüssel gibt es auf Wunsch: Unter Einstellungen lädt „Lokale Stimmen laden" das Sprachmodell
-Qwen3-TTS und seine Bausteine nach (zusammen rund 3,4 GB). Das Vertonen dauert lokal etwa vier- bis sechsmal so lange
-wie die Sendung.
+## What the evidence check does
 
-Sendungen, Kontexte und Einstellungen liegen unter `~/Library/Application Support/Podcast-Terminal/library`.
-Gespeicherte Sendungen spielen ohne Internet.
+The pipeline imports sources, builds a storyboard, looks for quoted passages in those sources, generates dialogue for two hosts, synthesizes the audio, and mixes it to MP3 with ffmpeg. It handles one generation job at a time. Scanned PDFs without a text layer are not supported.
 
-## Für Entwickler
+**This is quote matching, not fact-checking.** The checker compares sequences of words without case or punctuation. It does not tell you whether a quote supports the interpretation, whether the source is reliable, or whether the final dialogue adds unsupported claims. In v0.3.0, entries marked as model knowledge can also pass through when sources are provided. Review the generated script before relying on or publishing it. A topic-only episode uses model knowledge rather than source evidence.
 
-Aus dem Quelltext starten: Doppelklick auf `Podcast-Terminal starten.command` (braucht `uv`; legt die Python-Umgebung an
-und öffnet die App im Browser unter `http://127.0.0.1:8791/`). Die volle Bausteinliste `requirements.txt` enthält auch
-die lokalen Stimmen:
+## Run from source
 
-- **Lokale Stimmen**: Qwen3-TTS Base (`mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit` im Hugging-Face-Cache) spricht mit
-  zwei Vorlagenstimmen aus `voices/`. Für die Stimmen verlässt dann nichts den Rechner; die Rechenzeit liegt auf einem
-  M1 bei etwa dem Vier- bis Sechsfachen der Audiodauer. Die eigenständige App lässt diese Bausteine weg.
-- Namen der Schlüsselbund-Einträge und die Modellnamen stehen in `podcreator/config.py` und lassen sich in den
-  Einstellungen ändern.
+- With [uv](https://docs.astral.sh/uv/) installed, open `Podcast-Terminal starten.command` to set up the Python environment and launch the local interface at `http://127.0.0.1:8791/`. The full `requirements.txt` includes local voice dependencies.
+- On macOS, `macos/app_bauen.sh` builds the developer wrapper for the project checkout. Use `macos/app_bauen.sh --verteilbar <output-folder>` to package the standalone app and ZIP. The developer wrapper depends on its checkout path; rebuild it if the checkout moves.
+- Packaged app logs: `~/Library/Application Support/Podcast-Terminal/logs/server.log`. Developer wrapper logs: `~/Library/Logs/Podcast-Terminal/server.log`.
+- The packaged app has a player self-test: `/Applications/Podcast-Terminal.app/Contents/MacOS/Podcast-Terminal --selbsttest <output-folder> --folge <episode-id>`.
 
-## Als Mac-App
+Run the Python tests from an initialized development environment:
 
-`macos/app_bauen.sh` baut die Entwicklerfassung der App und legt sie nach `/Applications`; `macos/app_bauen.sh --verteilbar <Ordner>` baut die eigenständige Fassung samt ZIP zum Weitergeben. Sie hat ein eigenes Fenster,
-ein Menü und ein Dock-Symbol; Terminal und Browser braucht es dann nicht mehr.
-
-- Die App ist eine schlanke Hülle (Swift, rund 200 KB). Programm, Python-Umgebung und Sendungen bleiben in diesem
-  Projektordner. Wird der Ordner verschoben, das Skript noch einmal ausführen.
-- Beim Start fährt sie den Server hoch, beim Beenden wieder herunter. Stürzt die App ab, beendet sich der Server selbst.
-  Läuft schon ein Server (etwa über `Podcast-Terminal starten.command`), nutzt sie diesen und lässt ihn beim Beenden laufen.
-- Wird gerade eine Sendung gerechnet, fragt die App vor dem Beenden nach.
-- Gespeicherte Sendungen spielen ohne Netz: Audiodateien, Oberfläche und Schriften liegen lokal. Netz braucht nur das
-  Erstellen (Claude, Cloud-Stimmen, YouTube-Transkripte).
-- Selbsttest in der fertigen App, lädt die Oberfläche und bedient den Player stumm:
-  `/Applications/Podcast-Terminal.app/Contents/MacOS/Podcast-Terminal --selbsttest <Ordner> --folge <ID>`
-- Server-Protokoll: `~/Library/Logs/Podcast-Terminal/server.log`
-
-## Ablauf einer Sendung
-
-1. **Kontext**: txt, md, pdf oder YouTube-Link (Transkript). Liegt danach als JSON in `library/contexts/`.
-2. **Faktenbasis und Storyboard** (Claude Opus 5.5, Effort medium): Jede Aussage bekommt ein wörtliches Zitat aus dem Kontext.
-3. **Belegprüfung** (ohne KI): Die App sucht jedes Zitat Wort für Wort im Kontext. Was nicht auffindbar ist, wird gestrichen
-   und steht dem Skript nicht zur Verfügung.
-4. **Gespräch**: Claude schreibt den Dialog für Mara und Jonas nur aus den geprüften Fakten, mit Regieanweisung je Zeile.
-5. **Stimmen**: Qwen-TTS spricht Zeile für Zeile, in der Cloud vier Zeilen gleichzeitig. Fertige Zeilen bleiben bei Abbruch erhalten.
-6. **Schnitt**: Stille kappen, Pegel angleichen, Pausen setzen, mit ffmpeg auf -16 LUFS normalisieren, MP3 schreiben.
-
-Ohne Kontext (nur Thema) entsteht die Sendung aus dem Modellwissen. Sie wird dann überall als unbelegt markiert.
-
-## Wo was liegt
-
-```
-podcreator/        Python-Paket (Server, Pipeline)
-  prompts.py       alle Prompts und die drei Formate
-  scriptgen.py     Storyboard, Belegprüfung, Skript
-  cloud_tts.py     Stimmen über Alibaba Cloud (Qwen-TTS)
-  tts_worker.py    lokale Sprachsynthese als eigener Prozess
-  render.py        Vertonen und Schneiden
-voices/            Vorlagenstimmen für die lokale Sprachausgabe (wav plus Wortlaut als txt)
-web/               Oberfläche (HTML, CSS, JS ohne Build-Schritt)
-macos/             Mac-App: Swift-Quelltext, Symbol, Bauskript
-library/           Daten, nicht im Git
-  contexts/        geladene Kontexte
-  podcasts/<id>/   episode.json, skript.md, <titel>.mp3
-  settings.json    Einstellungen
-tests/             Tests ohne Netz und ohne Sprachmodell
-```
-
-## Gemessen auf dem MacBook Air M1 (16 GB), 09.12.2026
-
-- Modell laden: 13 bis 87 Sekunden, je nach Auslastung
-- Stimmen lokal: Vorlagenstimmen etwa 6-fache Audiodauer (5,9 s in 35 s, 7,2 s in 42 s), mitgelieferte Stimmen 3- bis 5-fach; Speicher in der Spitze 6,5 GB
-- Stimmen Cloud: etwa 0,3-fache Audiodauer (2:15 Minuten Sendung in 31 s)
-- Skript für eine Zwei-Minuten-Sendung: rund zwei Minuten, 0,28 US-Dollar über die API
-
-Die App führt Rechenzeit und Sprechtempo nach jeder Sendung nach und schätzt damit die nächste.
-
-## Grenzen
-
-- Die mitgelieferten lokalen Qwen-Stimmen (Serena, Ryan) klingen auf Deutsch fremd und sind deshalb aus der Oberfläche entfernt.
-- Die lokalen Vorlagenstimmen nehmen keine Regieanweisung an; Betonung kommt dort nur aus dem Text.
-- Die Belegprüfung stellt sicher, dass Zitate im Kontext stehen. Ob eine Aussage ihr Zitat richtig wiedergibt
-  und ob der Dialog nichts hinzufügt, prüft sie nicht.
-- Ein Auftrag zur Zeit. PDFs ohne Textebene (Scans) werden abgelehnt.
-
-## Tests
-
-```
-.venv/bin/python -m pip install pytest httpx   # einmalig
+```sh
+.venv/bin/python -m pip install pytest httpx
 .venv/bin/python -m pytest tests -q
 ```
 
-Schriften: VT323 und IBM Plex Mono, beide SIL Open Font License (Lizenztexte in `web/fonts/`).
+## License
 
-## Lizenz
-
-MIT, siehe `LICENSE`. Fremde Bestandteile und ihre Lizenzen stehen in `DRITTANBIETER.md`.
+MIT. See [LICENSE](LICENSE) and [third-party notices](DRITTANBIETER.md).
