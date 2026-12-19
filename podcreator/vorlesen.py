@@ -19,14 +19,26 @@ PAUSE_ABSATZ = 0.8
 PAUSE_NACH_UEBERSCHRIFT = 0.6
 PAUSE_ZEILE = 0.4  # zwischen Aufzählungspunkten oder Zeilen eines Absatzes, die für sich stehen
 PAUSE_SATZGRUPPE = 0.3  # innerhalb eines langen Absatzes, wo er für die Synthese geteilt werden muss
+PAUSE_TRENNER = 1.4  # an einer Trennlinie (---, ***), die selbst nicht gesprochen wird
 
 _SATZENDE = re.compile(r"[.!?…:;\"“”»«')\]]$")
 _AUFZAEHLUNG = re.compile(r"^\s*(?:[-*•–]\s+|\d{1,3}[.)]\s+)")
 _UEBERSCHRIFT = re.compile(r"^\s*#{1,6}\s+")
+_TRENNER = re.compile(r"^\s*(?:[-*_=~—–•·]\s*){3,}$")  # Trennlinie aus Markdown oder Textverarbeitung
+_ZITAT = re.compile(r"^\s*(?:>\s*)+")
+_FUSSNOTE = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+")
+_UMBRUCH = "\u2063"  # markiert einen ausdrücklichen Zeilenumbruch (<br>), damit Verszeilen nicht zusammenlaufen
+
+
+def sprechbar(text: str) -> bool:
+    """Enthält der Text etwas, das eine Stimme sprechen kann (mindestens einen Buchstaben oder eine Ziffer)?"""
+    return bool(re.search(r"[^\W_]", text or ""))
 
 
 def _saeubern(zeile: str) -> str:
-    z = _UEBERSCHRIFT.sub("", zeile)
+    z = _ZITAT.sub("", zeile.replace(_UMBRUCH, ""))
+    z = _UEBERSCHRIFT.sub("", z)
+    z = _FUSSNOTE.sub("", z)
     z = re.sub(r"^\s*[-*•–]\s+", "", z)  # Aufzählungszeichen; nummerierte Punkte bleiben, die Zahl wird gesprochen
     z = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", z)  # Markdown-Link: nur der Linktext
     z = re.sub(r"(\*\*|__|`)", "", z)
@@ -37,7 +49,12 @@ def _saeubern(zeile: str) -> str:
 def gliedern(text: str) -> list[dict]:
     """Zerlegt den Text in Abschnitte mit Pause davor: [{"text", "pause_vor", "art"}], art = absatz | ueberschrift | punkt."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+    # HTML aus Webseiten oder Editoren: Zeilenumbrüche bleiben Zeilenumbrüche, übrige Tags fallen weg
+    text = re.sub(r"<br\s*/?>\s*", "\n" + _UMBRUCH, text, flags=re.I)
+    text = re.sub(r"</?(?:p|div|li|h[1-6])(?:\s[^>]*)?>", "\n\n", text, flags=re.I)
+    text = re.sub(r"</?[A-Za-z][^<>]*>", "", text)
     teile: list[dict] = []
+    trenner = False  # eine Trennlinie wartet darauf, als lange Pause vor dem nächsten Abschnitt zu wirken
     for bi, block in enumerate(re.split(r"\n\s*\n", text)):
         zeilen = [z for z in block.split("\n") if z.strip()]
         if not zeilen:
@@ -46,12 +63,14 @@ def gliedern(text: str) -> list[dict]:
         erste_im_block = True
 
         def abschliessen(art: str) -> None:
-            nonlocal laufend, erste_im_block
+            nonlocal laufend, erste_im_block, trenner
             t = laufend.strip()
             laufend = ""
-            if not t:
+            if not sprechbar(t):  # nur Satzzeichen oder Symbole: nichts zu sprechen
                 return
-            if not teile:
+            if trenner and teile:
+                pause = PAUSE_TRENNER
+            elif not teile:
                 pause = PAUSE_ANFANG
             elif teile[-1]["art"] == "ueberschrift":
                 pause = PAUSE_NACH_UEBERSCHRIFT
@@ -61,10 +80,17 @@ def gliedern(text: str) -> list[dict]:
                 pause = PAUSE_ZEILE
             teile.append({"text": t, "pause_vor": pause, "art": art})
             erste_im_block = False
+            trenner = False
 
         for zi, roh in enumerate(zeilen):
+            if _TRENNER.match(roh):
+                abschliessen("absatz")
+                trenner = True
+                continue
             ist_ueberschrift = bool(_UEBERSCHRIFT.match(roh))
             ist_punkt = bool(_AUFZAEHLUNG.match(roh))
+            if laufend and (roh.startswith(_UMBRUCH) or _ZITAT.match(roh)):
+                abschliessen("zeile")  # ausdrücklicher Umbruch oder neue Zitatzeile: eigene Zeile mit kurzer Pause
             z = _saeubern(roh)
             if not z:
                 continue

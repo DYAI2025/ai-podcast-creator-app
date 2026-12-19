@@ -512,3 +512,22 @@ def test_stimmen_werkstatt_klonen_variante_loeschen(monkeypatch):
     assert c.get("/api/settings").json()["hosts"]["JONAS"]["cloud_voice"] == config.DEFAULTS["hosts"]["JONAS"]["cloud_voice"]
     c.delete(f"/api/stimmen/{vk}")
     assert c.get("/api/stimmen").json()["eigene"] == []
+
+
+def test_trennlinien_html_und_zitate_werden_nicht_gesprochen():
+    from podcreator import render, vorlesen
+
+    text = "Erster Absatz.¹\n\n---\n\nVers eins,<br>Vers zwei\n\n> Zitat eins\n> Zitat zwei\n\n* * *\nEnde."
+    teile = vorlesen.gliedern(text)
+    assert [t["text"] for t in teile] == ["Erster Absatz.", "Vers eins,", "Vers zwei", "Zitat eins", "Zitat zwei", "Ende."]
+    assert [t["pause_vor"] for t in teile] == [0.3, 1.4, 0.4, 0.8, 0.4, 1.4]
+    assert all(vorlesen.sprechbar(t["text"]) for t in teile) and not vorlesen.sprechbar("— — —")
+    # Eine ältere Lesung, in der "---" noch als Abschnitt steht, lässt sich trotzdem vertonen
+    from podcreator import library
+    config.save_settings({"tts_engine": "mock"})
+    ep = library.create_lesung("Alt", "Satz eins.\n\nSatz zwei.", {"cloud_voice": "xunanchuan", "local_voice": "jonas", "speaker": "ryan", "cloud_rate": 1.0, "persona_de": "", "persona": ""})
+    ep["turns"].insert(1, {"sprecher": "LESER", "text": "---", "pause_vor": 0.8, "abschnitt": "absatz"})
+    library.store(ep)
+    fertig = render.render(ep["id"], config.load_settings(), lambda m: None, lambda *a, **k: None, lambda: False)
+    assert fertig["audio"]["dauer_s"] > 1 and fertig["turns"][1].get("start_s") is None
+    library.delete(ep["id"])

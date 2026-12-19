@@ -91,6 +91,8 @@ def render(
         voice = voice_for(host, settings)
         ins = instruct_for(host, turn.get("regie", ""), settings, regie_lang)
         for j, chunk in enumerate(audio.split_text(turn["text"])):
+            if not re.search(r"[^\W_]", chunk):  # nur Zeichen ohne Laut (etwa "---"): die Stimme lehnt so etwas ab
+                continue
             tempo = str(cloud_tts.tempo_wert(host.get("cloud_rate"))) if cloud else ""
             h = hashlib.sha1("|".join((engine, voice, ins, tempo, language, chunk)).encode()).hexdigest()
             plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h))
@@ -113,8 +115,12 @@ def render(
         finished = 0
 
         def one(item):
-            _i, name, chunk, speaker, ins, _h = item
-            return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name))
+            i, name, chunk, speaker, ins, _h = item
+            try:
+                return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name))
+            except tts.TTSError as exc:  # sagen, an welcher Stelle es hakt
+                stelle = chunk[:60] + ("…" if len(chunk) > 60 else "")
+                raise tts.TTSError(f"{exc} Betroffen: {'Abschnitt' if lesung else 'Zeile'} {i + 1}, „{stelle}“.") from exc
 
         pool = ThreadPoolExecutor(max_workers=parallel)
         try:
