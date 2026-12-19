@@ -66,7 +66,12 @@ def render(
     cancelled: Callable[[], bool],
 ) -> dict:
     ep = library.load(ep_id)
-    hosts = settings["hosts"]
+    lesung = ep.get("art") == "vorlesen"
+    hosts = dict(settings["hosts"])
+    if lesung:
+        hosts["LESER"] = ep["vorleser"]
+        # Sprechtempo der gewählten Vorlesestimme gilt, auch wenn ein Host dieselbe Stimme nutzt
+        settings = {**settings, "hosts": hosts}
     language = settings.get("tts_language", "German")
     engine = settings.get("tts_engine", "mlx_custom")
     cloud = config.is_cloud(settings)
@@ -153,10 +158,14 @@ def render(
         if not chunks:
             continue
         joined = chunks[0]
+        innen = 0.3 if lesung else 0.14  # Pause, wo ein langer Abschnitt für die Synthese geteilt wurde
         for c in chunks[1:]:
-            joined = np.concatenate([joined, np.zeros(int(0.14 * sr), dtype=np.float32), c])
+            joined = np.concatenate([joined, np.zeros(int(innen * sr), dtype=np.float32), c])
         joined = audio.level(joined)
-        gap = audio.gap_before(prev_text, turn["text"], prev_beat is not None and turn.get("beat") != prev_beat)
+        if turn.get("pause_vor") is not None:
+            gap = float(turn["pause_vor"])
+        else:
+            gap = audio.gap_before(prev_text, turn["text"], prev_beat is not None and turn.get("beat") != prev_beat)
         pieces.append(np.zeros(int(gap * sr), dtype=np.float32))
         pos += pieces[-1].size
         turn["start_s"] = round(pos / sr, 2)
@@ -173,7 +182,10 @@ def render(
 
     old = library.audio_path(ep)
     mp3 = library.ep_dir(ep_id) / (library.slugify(ep["titel"]) + ".mp3")
-    audio.to_mp3(full_wav, mp3, ep["titel"], settings.get("mp3_bitrate", "128k"))
+    if lesung:
+        audio.to_mp3(full_wav, mp3, ep["titel"], settings.get("mp3_bitrate", "128k"), "Vorgelesen (KI-Stimme)", "KI-Stimme: Qwen-TTS, Text unverändert")
+    else:
+        audio.to_mp3(full_wav, mp3, ep["titel"], settings.get("mp3_bitrate", "128k"))
     if old and old != mp3:
         old.unlink(missing_ok=True)
     duration = audio.mp3_duration(mp3) or duration
@@ -195,7 +207,8 @@ def render(
     shutil.rmtree(seg_dir, ignore_errors=True)
 
     # Sprechtempo und Rechenzeit für künftige Schätzungen nachführen, getrennt nach lokal und Cloud
-    if engine != "mock" and ep["audio"]["woerter_pro_minute"]:
+    # Vorlesen hat ein anderes Tempo als ein Gespräch und bleibt aus der Schätzung für Sendungen heraus
+    if engine != "mock" and not lesung and ep["audio"]["woerter_pro_minute"]:
         wkey = "words_per_minute_cloud" if cloud else "words_per_minute"
         rkey = "tts_rtf_cloud" if cloud else "tts_rtf"
         old_wpm = int(settings.get(wkey, 140))

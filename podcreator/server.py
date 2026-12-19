@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, tts
+from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, tts, vorlesen
 
 app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
 _LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -76,7 +76,9 @@ def formats():
 
 @app.get("/api/voices")
 def voices():
-    return {sex: [(k, v["label"]) for k, v in cloud_tts.VOICES.items() if v["sex"] == sex] for sex in ("f", "m")}
+    out = {sex: [(k, v["label"]) for k, v in cloud_tts.VOICES.items() if v["sex"] == sex] for sex in ("f", "m")}
+    out["ohne_regie"] = [k for k, v in cloud_tts.VOICES.items() if not v.get("regie")]  # nehmen keine Sprechanweisung an
+    return out
 
 
 # ---------- Kontexte ----------
@@ -163,6 +165,58 @@ def generate(body: GenerateIn):
         raise HTTPException(422, "Wähle mindestens einen Kontext oder gib ein Thema ein.")
     _busy_check()
     return jobs.submit("generieren", body.model_dump()).view()
+
+
+class VorlesenIn(BaseModel):
+    titel: str = ""
+    text: str
+    cloud_voice: str | None = None
+    local_voice: str | None = None
+    cloud_rate: float | None = None
+    stil: str | None = None
+
+
+@app.post("/api/vorlesen")
+def vorlesen_starten(body: VorlesenIn):
+    """Legt aus einem eingefügten Text eine Vorlese-Folge an und vertont sie gleich."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(422, "Füge zuerst den Text ein, der vorgelesen werden soll.")
+    if len(text) > vorlesen.MAX_ZEICHEN:
+        raise HTTPException(422, f"Der Text ist zu lang: höchstens {vorlesen.MAX_ZEICHEN:,} Zeichen auf einmal.".replace(",", "."))
+    s = config.load_settings()
+    wahl = dict(s["vorlesen"])
+    if body.cloud_voice is not None:
+        if body.cloud_voice not in cloud_tts.VOICES:
+            raise HTTPException(422, "Unbekannte Cloud-Stimme.")
+        wahl["cloud_voice"] = body.cloud_voice
+    if body.local_voice is not None:
+        if body.local_voice not in ("mara", "jonas"):
+            raise HTTPException(422, "Unbekannte lokale Stimme.")
+        wahl["local_voice"] = body.local_voice
+    if body.cloud_rate is not None:
+        wahl["cloud_rate"] = cloud_tts.tempo_wert(body.cloud_rate)
+    if body.stil is not None:
+        wahl["stil"] = body.stil.strip()[: vorlesen.MAX_STIL]
+    _busy_check()
+    config.save_settings({"vorlesen": wahl})  # die nächste Lesung startet mit derselben Wahl
+    weiblich = cloud_tts.VOICES[wahl["cloud_voice"]]["sex"] == "f"
+    vorleser = {
+        "name": "Vorleser",
+        "cloud_voice": wahl["cloud_voice"],
+        "local_voice": wahl["local_voice"],
+        "speaker": "serena" if weiblich else "ryan",
+        "cloud_rate": wahl["cloud_rate"],
+        "persona_de": wahl["stil"] or vorlesen.STANDARD_STIL,
+        "persona": "",
+    }
+    try:
+        ep = library.create_lesung(body.titel, text, vorleser)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    job = jobs.submit("vertonen", {"episode_id": ep["id"]})
+    job.result = {"episode_id": ep["id"]}
+    return job.view()
 
 
 @app.get("/api/jobs/active")

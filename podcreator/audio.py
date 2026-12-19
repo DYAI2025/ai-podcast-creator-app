@@ -92,12 +92,23 @@ def fade(a: np.ndarray, sr: int, ms: float = 8.0) -> np.ndarray:
     return a
 
 
+_KEIN_SATZENDE = re.compile(
+    r"(?:^|[\s(])(?:\w|bzw|usw|etc|ca|vgl|Nr|Dr|Prof|ggf|evtl|inkl|zzgl|bspw|sog|Str|Abs|Abb|Kap|Mio|Mrd|Jh|Jhd|St|Hr|Fr|\d{1,2})\.$"
+)
+
+
 def split_text(text: str, max_chars: int = 300) -> list[str]:
     """Teilt lange Beiträge an Satzgrenzen; kurze Stücke bleiben für die Synthese stabiler."""
     text = text.strip()
     if len(text) <= max_chars:
         return [text] if text else []
-    sentences = re.split(r"(?<=[.!?…:])\s+", text)
+    sentences = []
+    for s in re.split(r"(?<=[.!?…:])\s+", text):
+        # nach Abkürzungen ("z. B.", "Dr.", "S. 12") und Ordnungszahlen ("3. Oktober") endet kein Satz
+        if sentences and _KEIN_SATZENDE.search(sentences[-1]):
+            sentences[-1] = f"{sentences[-1]} {s}"
+        else:
+            sentences.append(s)
     chunks, cur = [], ""
     for s in sentences:
         while len(s) > max_chars:  # ein einzelner Riesensatz: am Komma oder hart teilen
@@ -134,7 +145,10 @@ def gap_before(prev_text: str | None, text: str, new_beat: bool) -> float:
     return 0.22
 
 
-def to_mp3(wav: str | Path, mp3: str | Path, title: str, bitrate: str = "128k") -> None:
+def to_mp3(
+    wav: str | Path, mp3: str | Path, title: str, bitrate: str = "128k",
+    artist: str = "Mara & Jonas (KI-Stimmen)", comment: str = "KI-generiert: Skript Claude, Stimmen Qwen3-TTS",
+) -> None:
     ff = ffmpeg_path()
     if not ff:
         raise AudioError("ffmpeg wurde nicht gefunden. Installieren mit: brew install ffmpeg")
@@ -144,9 +158,9 @@ def to_mp3(wav: str | Path, mp3: str | Path, title: str, bitrate: str = "128k") 
         "-ar", "44100", "-ac", "1", "-codec:a", "libmp3lame", "-b:a", bitrate,
         "-id3v2_version", "3",
         "-metadata", f"title={title}",
-        "-metadata", "artist=Mara & Jonas (KI-Stimmen)",
+        "-metadata", f"artist={artist}",
         "-metadata", "album=AI Podcast Creator",
-        "-metadata", "comment=KI-generiert: Skript Claude, Stimmen Qwen3-TTS",
+        "-metadata", f"comment={comment}",
         str(mp3),
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)

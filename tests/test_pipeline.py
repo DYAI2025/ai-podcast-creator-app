@@ -274,3 +274,88 @@ def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     assert lenn and all("instruction" not in b["input"] and b["input"]["language_type"] == "German" for b in lenn)
     assert "geheim" not in (config.PODCAST_DIR / ep["id"] / "episode.json").read_text("utf-8")
     config.save_settings({"tts_engine": "mock", "hosts": {"MARA": {"cloud_rate": 1.0}, "JONAS": {"cloud_voice": "xunanchuan"}}})
+
+
+LESETEXT = """# Der Bodensee
+
+Der Bodensee ist der drittgrößte See Mitteleuropas. Er fasst rund 48 Kubikkilometer Wasser
+und versorgt etwa vier Millionen Menschen mit Trinkwasser, z. B. in Stuttgart.
+
+Offene Fragen
+Wie stark die Fänge zurückgehen, sagt das **Material** nicht. Mehr dazu [hier](https://example.invalid/see).
+
+- Tiefe: 251 Meter
+- Fläche: 536 Quadratkilometer
+"""
+
+
+def test_gliederung_behaelt_den_wortlaut():
+    from podcreator import vorlesen
+
+    teile = vorlesen.gliedern(LESETEXT)
+    assert [t["art"] for t in teile] == ["ueberschrift", "absatz", "ueberschrift", "absatz", "punkt", "punkt"]
+    assert teile[1]["text"].startswith("Der Bodensee ist") and "Wasser und versorgt" in teile[1]["text"], "harte Umbrüche werden wieder ein Satz"
+    assert teile[3]["text"] == "Wie stark die Fänge zurückgehen, sagt das Material nicht. Mehr dazu hier."
+    assert [t["pause_vor"] for t in teile] == [0.3, 0.6, 0.8, 0.6, 0.8, 0.4]
+    # jedes Wort des Textes kommt an, nur Formatierung und Link-Adresse fallen weg
+    gesprochen = " ".join(t["text"] for t in teile).split()
+    erwartet = [w.strip("#*-") for w in LESETEXT.replace("[hier](https://example.invalid/see)", "hier").split() if w.strip("#*-")]
+    assert gesprochen == erwartet
+    # "z. B." trennt keinen Satz
+    assert all(not c.endswith("z.") for c in audio.split_text("Das ist z. B. so. " * 30, 60))
+
+
+def test_vorlesen_ueber_die_api_mit_ersetzter_cloud(monkeypatch):
+    import io
+    import wave
+
+    from podcreator import cloud_tts
+
+    sent = []
+
+    def fake_post(url, body, key):
+        sent.append(body)
+        return 200, {"output": {"audio": {"url": f"https://example.invalid/{len(body['input']['text'])}.wav"}}}
+
+    def fake_get(url):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            w.writeframes(b"\x00\x10" * int(24000 * int(url.rsplit("/", 1)[1].split(".")[0]) * 0.068))
+        return 200, buf.getvalue()
+
+    monkeypatch.setattr(cloud_tts, "_post_json", fake_post)
+    monkeypatch.setattr(cloud_tts, "_get_bytes", fake_get)
+    monkeypatch.setattr(cloud_tts.keychain, "read", lambda service: "geheim")
+    config.save_settings({"tts_engine": "dashscope"})
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    tempo_vorher = c.get("/api/settings").json()["words_per_minute_cloud"]
+
+    assert c.post("/api/vorlesen", json={"text": "   "}).status_code == 422
+    assert c.post("/api/vorlesen", json={"text": "Hallo.", "cloud_voice": "gibtsnicht"}).status_code == 422
+    stil = "Ruhig und warm, wie ein Hörbuch am Abend."
+    job = c.post("/api/vorlesen", json={"text": LESETEXT, "cloud_voice": "longanhuan", "cloud_rate": 0.9, "stil": stil}).json()
+    assert job["result"]["episode_id"]
+    for _ in range(200):
+        job = c.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] not in ("wartet", "laeuft"):
+            break
+        time.sleep(0.1)
+    assert job["status"] == "fertig", job
+    ep = c.get(f"/api/podcasts/{job['result']['episode_id']}").json()
+    assert ep["art"] == "vorlesen" and ep["titel"] == "Der Bodensee" and ep["summary"]["art"] == "vorlesen"
+    assert ep["audio"]["sprecher"]["LESER"] == "longanhuan"
+    assert all(b["input"]["voice"] == "longanhuan_v3.1" and b["input"]["instruction"] == stil and b["input"]["rate"] == 0.9 for b in sent)
+    assert [b["input"]["text"] for b in sent] and sorted(b["input"]["text"] for b in sent) == sorted(t["text"] for t in ep["turns"])
+    starts = [t["start_s"] for t in ep["turns"]]
+    assert starts == sorted(starts) and starts[2] - ep["turns"][1]["ende_s"] >= 0.79, "Absatz bekommt seine Pause"
+    d = config.PODCAST_DIR / ep["id"]
+    assert (d / "text.txt").read_text("utf-8") == LESETEXT.strip()
+    assert (d / "skript.md").read_text("utf-8").startswith("# Der Bodensee\n\n## Der Bodensee")
+    # die Wahl gilt für die nächste Lesung, Sendungstempo bleibt unberührt
+    s = c.get("/api/settings").json()
+    assert s["vorlesen"] == {"cloud_voice": "longanhuan", "local_voice": "jonas", "cloud_rate": 0.9, "stil": stil}
+    assert s["words_per_minute_cloud"] == tempo_vorher
+    assert "geheim" not in (d / "episode.json").read_text("utf-8")
+    c.delete(f"/api/podcasts/{ep['id']}")
+    config.save_settings({"tts_engine": "mock"})

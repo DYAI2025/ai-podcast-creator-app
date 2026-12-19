@@ -65,11 +65,42 @@ def create(script: dict, contexts: list[dict], topic: str, fmt: str, minutes: in
     return ep
 
 
+def create_lesung(titel: str, text: str, vorleser: dict) -> dict:
+    """Eine Vorlese-Folge: der eingefügte Text in Abschnitten, gesprochen von einer Stimme. Den Wortlaut legt text.txt ab."""
+    from . import vorlesen
+
+    config.ensure_dirs()
+    teile = vorlesen.gliedern(text)
+    if not teile:
+        raise ValueError("Der Text ist leer.")
+    titel = (titel or "").strip()[:120] or teile[0]["text"][:60].rstrip(" ,.;:") or "Vorgelesen"
+    ep = {
+        "id": time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4],
+        "art": "vorlesen",
+        "titel": titel,
+        "thema": "",
+        "format": "vorlesen",
+        "format_label": "Vorlesen",
+        "status": "entwurf",
+        "erstellt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "beschreibung": f"Vorgelesener Text, {vorlesen.anzahl_woerter(text)} Wörter.",
+        "kontext": [],
+        "audio": None,
+        "vorleser": vorleser,
+        "turns": [{"sprecher": "LESER", "text": t["text"], "pause_vor": t["pause_vor"], "abschnitt": t["art"]} for t in teile],
+    }
+    store(ep)
+    (ep_dir(ep["id"]) / "text.txt").write_text(text, "utf-8")
+    write_script_md(ep)
+    return ep
+
+
 def summary(ep: dict) -> dict:
     audio = ep.get("audio") or {}
     p = ep.get("pruefung") or {}
     return {
         "id": ep["id"],
+        "art": ep.get("art", "gespraech"),
         "titel": ep["titel"],
         "thema": ep.get("thema", ""),
         "beschreibung": ep.get("beschreibung", ""),
@@ -131,6 +162,10 @@ def delete(ep_id: str) -> None:
 
 def write_script_md(ep: dict) -> None:
     """Lesbare Fassung von Storyboard, Skript und Belegen neben der MP3."""
+    if ep.get("art") == "vorlesen":
+        absaetze = [("## " if t.get("abschnitt") == "ueberschrift" else "- " if t.get("abschnitt") == "punkt" else "") + t["text"] for t in ep.get("turns", [])]
+        (ep_dir(ep["id"]) / "skript.md").write_text(f"# {ep['titel']}\n\n" + "\n\n".join(absaetze) + "\n", "utf-8")
+        return
     hosts = {"MARA": "Mara", "JONAS": "Jonas"}
     p = ep.get("pruefung") or {}
     lines = [f"# {ep['titel']}", "", f"Format: {ep.get('format_label', ep['format'])}  ", f"Erstellt: {ep['erstellt']}  "]

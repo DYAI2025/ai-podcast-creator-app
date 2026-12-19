@@ -10,13 +10,15 @@ const S = {
   view: 'kontext',
   contexts: [], selected: new Set(),
   formats: [], status: null, settings: null, podcasts: [],
-  gen: { topic: '', format: 'ausfuehrlich', minutes: 5 },
+  gen: { topic: '', format: 'ausfuehrlich', minutes: 5, art: 'gespraech' },
+  lesen: null, // Titel, Text und Stimmwahl fürs Vorlesen; die Stimmwahl startet mit der zuletzt benutzten
   job: null, jobTimer: null, resultId: null,
   ep: null, tab: 'skript', mehr: false,
   voices: null, probe: {}, pruef: {},
 };
 
-const HOSTS = { MARA: 'Mara', JONAS: 'Jonas' };
+const HOSTS = { MARA: 'Mara', JONAS: 'Jonas', LESER: 'Vorgelesen' };
+const TEMPI = [[0.8, 'deutlich langsamer'], [0.85, 'langsamer'], [0.9, 'etwas langsamer'], [0.95, 'eine Spur langsamer'], [1, 'wie die Stimme selbst'], [1.05, 'eine Spur schneller'], [1.1, 'etwas schneller']];
 const STUFEN = [['kontext', 'Kontext lesen'], ['storyboard', 'Fakten und Storyboard'], ['pruefung', 'Belege prüfen'], ['skript', 'Gespräch schreiben'], ['stimmen', 'Stimmen sprechen'], ['schnitt', 'Schneiden und kodieren']];
 const ARTEN = { pdf: 'PDF', txt: 'TXT', md: 'MD', youtube: 'YOUTUBE' };
 
@@ -179,13 +181,22 @@ function stimmenWahl() {
     ${e === 'mock' ? '<label><input type="radio" class="kreuz" name="gen-tts" value="mock" checked><span>Testtöne (in den Einstellungen gewählt)</span></label>' : ''}`;
 }
 
+function artWahl() {
+  return `<fieldset><legend>Was soll entstehen?</legend><div class="dauer">
+      <label><input type="radio" class="kreuz" name="gen-art" value="gespraech" ${S.gen.art === 'gespraech' ? 'checked' : ''}><span>Gespräch von Mara und Jonas</span></label>
+      <label><input type="radio" class="kreuz" name="gen-art" value="vorlesen" ${S.gen.art === 'vorlesen' ? 'checked' : ''}><span>Eigenen Text vorlesen</span></label>
+    </div></fieldset>`;
+}
+
 function vGenerator() {
+  if (S.gen.art === 'vorlesen') return vLesen();
   const gewaehlt = S.contexts.filter((c) => S.selected.has(c.id));
   const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status);
   return `
     <div class="kopf"><h2>Podcast generieren</h2>
       <p>${gewaehlt.length ? `Aus: ${gewaehlt.map((c) => esc(c.title)).join(', ')}` : 'Kein Kontext gewählt. Die Sendung entsteht dann aus dem Wissen des Modells und gilt als unbelegt.'}
         <button class="knopf knopf--klein knopf--still" data-view="kontext" style="margin-left:8px">ändern</button></p></div>
+    ${artWahl()}
     <label class="feld"><span>Thema und Fokus ${gewaehlt.length ? '(freiwillig)' : ''}</span>
       <input type="text" id="gen-topic" value="${esc(S.gen.topic)}" placeholder="Worum soll es gehen?"></label>
     <fieldset><legend>Format</legend><div class="wahl">
@@ -196,6 +207,60 @@ function vGenerator() {
     </div></fieldset>
     <fieldset><legend>Stimmen</legend><div class="dauer" id="stimmen-wahl">${stimmenWahl()}</div></fieldset>
     <div class="reihe"><button class="knopf knopf--haupt" data-act="generieren" ${laeuft ? 'disabled' : ''}>Podcast generieren</button>
+      ${laeuft ? '<span class="leise">Es läuft schon ein Auftrag.</span>' : ''}</div>
+    <div id="lauf">${vLauf()}</div>`;
+}
+
+// ---------- Ansicht: Vorlesen (Teil des Generators) ----------
+function lesenStand() {
+  if (!S.lesen) {
+    const v = (S.settings && S.settings.vorlesen) || {};
+    S.lesen = { titel: '', text: '', cloud_voice: v.cloud_voice || 'xunanchuan', local_voice: v.local_voice || 'jonas', cloud_rate: +(v.cloud_rate || 1), stil: v.stil || '' };
+  }
+  return S.lesen;
+}
+
+function lesenSchaetzung() {
+  const l = lesenStand(), st = S.status;
+  const woerter = l.text.trim() ? l.text.trim().split(/\s+/).length : 0;
+  if (!woerter) return 'Noch kein Text.';
+  const sek = (woerter / ((st && st.words_per_minute) || 140)) * 60 / (l.cloud_rate || 1);
+  const cloud = !st || st.tts.engine === 'dashscope';
+  const rechnen = sek * (cloud ? st.rtf.cloud : st.rtf.lokal);
+  return `${zahl(woerter)} Wörter, ${zahl(l.text.length)} Zeichen. Gesprochen ${etwa(sek)}, fertig in ${etwa(rechnen + 20)}.`;
+}
+
+function vLesen() {
+  const l = lesenStand(), st = S.status, vo = S.voices || { f: [], m: [], ohne_regie: [] };
+  const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status);
+  const engine = st ? st.tts.engine : 'dashscope';
+  const cloud = engine !== 'mlx_clone'; // Testtöne zeigen dieselbe Auswahl wie die Cloud
+  const ohneRegie = (vo.ohne_regie || []).includes(l.cloud_voice);
+  const opt = (liste) => liste.map(([v, t]) => `<option value="${v}" ${l.cloud_voice === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const stimme = cloud
+    ? `<div class="zweispaltig">
+        <label class="feld"><span>Stimme</span><select data-lesen="cloud_voice"><optgroup label="Frauenstimmen">${opt(vo.f)}</optgroup><optgroup label="Männerstimmen">${opt(vo.m)}</optgroup></select></label>
+        <label class="feld"><span>Sprechtempo</span><select data-lesen="cloud_rate">${TEMPI.map(([v, t]) => `<option value="${v}" ${+l.cloud_rate === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      </div>
+      <label class="feld"><span>Vortragsart, freiwillig: Tonlage, Haltung, Tempo, was betont werden soll</span>
+        <input type="text" id="lesen-stil" maxlength="200" value="${esc(l.stil)}" placeholder="z. B. ruhig und warm wie ein Hörbuch am Abend, Fragen deutlich anheben" ${ohneRegie ? 'disabled' : ''}></label>
+      <p class="leise klein">${ohneRegie ? 'Diese Stimme nimmt keine Vortragsart an; sie liest so, wie der Text es vorgibt.' : `Gilt für den ganzen Text, höchstens 200 Zeichen. Leer gelassen liest die Stimme natürlich und unaufgeregt. Die Betonung im Einzelnen leitet die Stimme aus dem Text ab: aus Satzbau, Komma, Punkt, Frage- und Ausrufezeichen.`}</p>`
+    : `<label class="feld"><span>Stimme auf diesem Rechner</span><select data-lesen="local_voice">${[['mara', 'Mara'], ['jonas', 'Jonas']].map(([v, t]) => `<option value="${v}" ${l.local_voice === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <p class="leise klein">Die lokalen Stimmen nehmen weder Tempo noch Vortragsart an.</p>`;
+  return `
+    <div class="kopf"><h2>Text vorlesen lassen</h2>
+      <p>Der Text wird Wort für Wort gesprochen, nichts wird umgeschrieben. Nur Formatierungszeichen wie Rauten, Sternchen und Link-Adressen fallen weg, Absätze werden zu Pausen.</p></div>
+    ${artWahl()}
+    <label class="feld"><span>Titel fürs Archiv (freiwillig)</span><input type="text" id="lesen-titel" value="${esc(l.titel)}" placeholder="Sonst wird die erste Zeile zum Titel"></label>
+    <label class="feld"><span>Text</span><textarea id="lesen-text" class="lesen-text" spellcheck="false" placeholder="Text hier einfügen">${esc(l.text)}</textarea></label>
+    <p class="leise klein" id="lesen-zahl">${esc(lesenSchaetzung())}</p>
+    <fieldset><legend>Stimmen</legend><div class="dauer">
+      <label><input type="radio" class="kreuz" name="gen-tts" value="dashscope" ${engine === 'dashscope' ? 'checked' : ''}><span>Cloud</span></label>
+      ${st && st.lokal.bereit ? `<label><input type="radio" class="kreuz" name="gen-tts" value="mlx_clone" ${engine === 'mlx_clone' ? 'checked' : ''}><span>Lokal auf diesem Rechner</span></label>` : ''}
+      ${engine === 'mock' ? '<label><input type="radio" class="kreuz" name="gen-tts" value="mock" checked><span>Testtöne (in den Einstellungen gewählt)</span></label>' : ''}
+    </div></fieldset>
+    ${stimme}
+    <div class="reihe"><button class="knopf knopf--haupt" data-act="vorlesen" ${laeuft ? 'disabled' : ''}>Vorlesen lassen</button>
       ${laeuft ? '<span class="leise">Es läuft schon ein Auftrag.</span>' : ''}</div>
     <div id="lauf">${vLauf()}</div>`;
 }
@@ -230,16 +295,16 @@ function vLauf() {
 function vErgebnis() {
   const p = S.podcasts.find((x) => x.id === S.resultId);
   if (!p) return '';
-  const belege = p.mit_kontext ? `Belege: ${p.fakten_belegt} von ${p.fakten_gesamt} Fakten wörtlich im Kontext gefunden.` : 'Ohne Kontext entstanden, Aussagen sind nicht belegt.';
+  const belege = p.art === 'vorlesen' ? 'Vorgelesener Text, Wortlaut unverändert.' : p.mit_kontext ? `Belege: ${p.fakten_belegt} von ${p.fakten_gesamt} Fakten wörtlich im Kontext gefunden.` : 'Ohne Kontext entstanden, Aussagen sind nicht belegt.';
   const fertig = p.hat_audio;
   return `
     <div class="lauf">
-      <h3>${fertig ? 'Sendung fertig' : 'Skript fertig, Audio fehlt noch'}</h3>
+      <h3>${fertig ? (p.art === 'vorlesen' ? 'Lesung fertig' : 'Sendung fertig') : (p.art === 'vorlesen' ? 'Text angelegt, Audio fehlt noch' : 'Skript fertig, Audio fehlt noch')}</h3>
       <p>${fertig ? `Dauer ${dauer(p.dauer_s)} Minuten. ` : ''}${esc(belege)} ${p.simuliert ? '<span class="marke marke--voll">SIMULIERTE STIMMEN</span>' : ''}</p>
       ${p.status === 'entwurf' ? `<label class="feld"><span>Titel fürs Archiv</span><input type="text" id="ergebnis-titel" value="${esc(p.titel)}"></label>` : `<p><b>${esc(p.titel)}</b> liegt im Archiv.</p>`}
       <div class="reihe">
         ${p.status === 'entwurf' ? `<button class="knopf knopf--haupt" data-act="speichern" data-id="${p.id}">Im Archiv speichern</button>` : ''}
-        <button class="knopf" data-act="laden" data-id="${p.id}">${fertig ? 'Im Player anhören' : 'Skript ansehen'}</button>
+        <button class="knopf" data-act="laden" data-id="${p.id}">${fertig ? 'Im Player anhören' : p.art === 'vorlesen' ? 'Text ansehen' : 'Skript ansehen'}</button>
         ${fertig ? '' : `<button class="knopf" data-act="vertonen" data-id="${p.id}">Jetzt vertonen</button>`}
         ${p.status === 'entwurf' ? `<button class="knopf knopf--still" data-act="podcast-loeschen" data-id="${p.id}">Verwerfen</button>` : ''}
       </div>
@@ -297,7 +362,7 @@ async function auftragZuEnde(j) {
   if (j.result && j.result.episode_id) S.resultId = j.result.episode_id;
   if (j.status === 'fertig') {
     const p = S.podcasts.find((x) => x.id === S.resultId);
-    sag(`Sendung fertig: ${p ? p.titel : ''}`);
+    sag(`${p && p.art === 'vorlesen' ? 'Lesung' : 'Sendung'} fertig: ${p ? p.titel : ''}`);
     if (S.ep && S.ep.id === S.resultId) await ladeEpisode(S.resultId, false);
   } else if (j.status === 'fehler') sag(j.error, true);
   if (S.view === 'archiv' || S.view === 'player') zeichne();
@@ -347,11 +412,13 @@ function vPlayer() {
   if (!ep) return `<div class="kopf"><h2>Player</h2><p>Keine Sendung geladen.</p></div><div class="leer">Wähle im Archiv eine Sendung und drück auf Laden.</div><div class="reihe" style="margin-top:14px"><button class="knopf" data-view="archiv">Zum Archiv</button></div>`;
   const hat = !!(ep.audio && ep.audio.datei);
   const p = ep.pruefung || {};
-  const tabs = [['skript', 'Skript'], ['storyboard', 'Storyboard'], ['belege', `Belege ${p.mit_kontext ? `${p.fakten_belegt}/${p.fakten_gesamt}` : ''}`], ['quellen', 'Quellen']];
+  const lesung = ep.art === 'vorlesen';
+  const tabs = lesung ? [['skript', 'Text'], ['quellen', 'Angaben']] : [['skript', 'Skript'], ['storyboard', 'Storyboard'], ['belege', `Belege ${p.mit_kontext ? `${p.fakten_belegt}/${p.fakten_gesamt}` : ''}`], ['quellen', 'Quellen']];
+  if (!tabs.some(([k]) => k === S.tab)) S.tab = 'skript';
   return `
     <div class="kopf"><h2>${esc(ep.titel)}</h2>
       <p>${ep.status === 'entwurf' ? '<span class="marke marke--voll">ENTWURF</span>' : ''}${ep.audio && ep.audio.simuliert ? '<span class="marke marke--voll">SIMULIERTE STIMMEN</span>' : ''}${esc(ep.beschreibung || ep.kernfrage || '')}</p>
-      <p class="klein">${esc(ep.format_label)}, erstellt ${wann(ep.erstellt)}${p.mit_kontext === false ? ', ohne Quellenmaterial' : ''}</p></div>
+      <p class="klein">${esc(ep.format_label)}, erstellt ${wann(ep.erstellt)}${!lesung && p.mit_kontext === false ? ', ohne Quellenmaterial' : ''}</p></div>
     ${hat ? '' : `<div class="lauf"><p>Zu dieser Sendung gibt es noch keine Audiodatei.</p><button class="knopf" data-act="vertonen" data-id="${ep.id}">Jetzt vertonen</button></div>`}
     <div class="deck">
       <div><div class="zaehler" id="zaehler" role="timer" aria-label="Restzeit">${zaehlerHTML(epDauer())}</div>
@@ -366,11 +433,11 @@ function vPlayer() {
     <div class="spur" id="spur" data-act="springen" title="Klicken zum Springen"><i id="spur-stand"></i></div>
     <div class="laufband" id="laufband" aria-live="off"></div>
     ${ep.status === 'entwurf' ? `<div class="reihe"><button class="knopf" data-act="speichern" data-id="${ep.id}">Im Archiv speichern</button></div>` : ''}
-    <details class="klappe" id="mehr" ${S.mehr ? 'open' : ''}><summary>Skript, Storyboard und Belege</summary>
+    <details class="klappe" id="mehr" ${S.mehr ? 'open' : ''}><summary>${lesung ? 'Text und Angaben' : 'Skript, Storyboard und Belege'}</summary>
       <div class="reiter" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${esc(l)}</button>`).join('')}</div>
       <div id="reiter-inhalt">${vReiter()}</div>
       ${hat ? `<div class="reihe" style="margin-top:18px"><button class="knopf knopf--klein knopf--still" data-act="finder" data-id="${ep.id}">Audiodatei im Finder zeigen</button>
-        <button class="knopf knopf--klein knopf--still" data-act="vertonen" data-id="${ep.id}">Mit den aktuellen Stimmen neu vertonen</button></div>` : ''}
+        <button class="knopf knopf--klein knopf--still" data-act="vertonen" data-id="${ep.id}">${lesung ? 'Neu vertonen' : 'Mit den aktuellen Stimmen neu vertonen'}</button></div>` : ''}
     </details>`;
 }
 
@@ -391,12 +458,18 @@ function vReiter() {
     return `${kopf}<ul class="fakten">${(ep.fakten || []).map((f) => `<li class="${['belegt', 'modell'].includes(f.beleg) ? '' : 'ist-gestrichen'}"><span class="marke ${f.beleg === 'belegt' ? 'marke--voll' : ''}">${esc(f.id)} ${esc(text[f.beleg] || f.beleg)}</span><span>${esc(f.aussage)}</span>${f.zitat ? `<q>${esc(f.zitat)}</q>` : ''}</li>`).join('')}</ul>
       ${(ep.offene_punkte || []).length ? `<h3>Offene Punkte</h3><ul>${ep.offene_punkte.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`;
   }
+  if (S.tab === 'quellen' && ep.art === 'vorlesen') {
+    const v = ep.vorleser || {}, a = ep.audio;
+    return `<p class="leise klein" style="margin-top:12px">${a ? `Stimme: ${a.simuliert ? 'Testtöne (simuliert)' : a.ort === 'cloud' ? `Qwen-Cloud, ${esc(a.sprecher.LESER || '')}` : `Qwen3-TTS lokal, ${esc(a.sprecher.LESER || '')}`}, Rechenzeit ${dauer(a.rechenzeit_s)}.<br>` : ''}
+      Vortragsart: ${esc(v.persona_de || '')}<br>Den Text im Wortlaut legt die App als text.txt in den Ordner der Lesung.<br>Ordner: ${esc(ep.ordner || '')}</p>`;
+  }
   if (S.tab === 'quellen') {
     const l = ep.llm || {};
     return `<ul class="fakten">${(ep.kontext || []).map((c, i) => `<li><span class="marke">K${i + 1} ${ARTEN[c.kind] || esc(c.kind)}</span>${esc(c.title)}<q>${esc(c.origin || '')}</q></li>`).join('') || '<li>Kein Kontext.</li>'}</ul>
       <p class="leise klein" style="margin-top:14px">Skript: ${esc(l.model || '')} (${esc(l.name || (l.backend === 'cli' ? 'Claude-Abo' : 'Claude'))})${l.cost_usd ? `, rund ${String(l.cost_usd.toFixed(2)).replace('.', ',')} US-Dollar` : ''}.
-      ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : ep.audio.ort === 'cloud' ? 'Qwen-Cloud' : 'Qwen3-TTS lokal'}, Mara ${esc(ep.audio.sprecher.MARA)}, Jonas ${esc(ep.audio.sprecher.JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
+      ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : ep.audio.ort === 'cloud' ? 'Qwen-Cloud' : 'Qwen3-TTS lokal'}, Mara ${esc((ep.audio.sprecher || {}).MARA)}, Jonas ${esc((ep.audio.sprecher || {}).JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
   }
+  if (ep.art === 'vorlesen') return `<ol class="skript skript--text" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}" class="${t.abschnitt === 'ueberschrift' ? 'ist-titel' : ''}"><span>${esc(t.text)}</span></li>`).join('')}</ol>`;
   return `<ol class="skript" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}"><b>${HOSTS[t.sprecher]}</b><span>${esc(t.text)}${(t.fakten || []).map((f) => `<sup>${esc(f)}</sup>`).join('')}</span></li>`).join('')}</ol>`;
 }
 
@@ -424,10 +497,11 @@ function takt() {
   if (i !== letzteZeile) {
     letzteZeile = i;
     const lb = $('#laufband');
-    if (i < 0) lb.innerHTML = '<span class="leise">START drücken. Hier läuft dann mit, wer gerade spricht.</span>';
+    if (i < 0) lb.innerHTML = `<span class="leise">${S.ep.art === 'vorlesen' ? 'START drücken. Hier läuft dann der Abschnitt mit, der gerade gelesen wird.' : 'START drücken. Hier läuft dann mit, wer gerade spricht.'}</span>`;
     else {
       const n = turns[i + 1];
-      lb.innerHTML = `<b>${HOSTS[turns[i].sprecher]}:</b> ${esc(turns[i].text)}${n ? `<span class="leise klein">Gleich ${HOSTS[n.sprecher]}: ${esc(n.text.slice(0, 90))}${n.text.length > 90 ? ' …' : ''}</span>` : ''}`;
+      const lesung = S.ep.art === 'vorlesen';
+      lb.innerHTML = `${lesung ? '' : `<b>${HOSTS[turns[i].sprecher]}:</b> `}${esc(turns[i].text)}${n ? `<span class="leise klein">${lesung ? 'Danach' : `Gleich ${HOSTS[n.sprecher]}`}: ${esc(n.text.slice(0, 90))}${n.text.length > 90 ? ' …' : ''}</span>` : ''}`;
     }
     $$('#skript li').forEach((li, k) => li.classList.toggle('ist-jetzt', k === i));
   }
@@ -470,7 +544,7 @@ function vSystem() {
       ${cloud ? `<label class="feld"><span>${HOSTS[key]}</span>
         <select data-stimme="${key}" data-feld="cloud_voice">${vo[sex].map(([v, l]) => `<option value="${v}" ${se.hosts[key].cloud_voice === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="feld"><span>Sprechtempo</span>
-        <select data-stimme="${key}" data-feld="cloud_rate">${[[0.8, 'deutlich langsamer'], [0.85, 'langsamer'], [0.9, 'etwas langsamer'], [0.95, 'eine Spur langsamer'], [1, 'wie die Stimme selbst'], [1.05, 'eine Spur schneller'], [1.1, 'etwas schneller']].map(([v, l]) => `<option value="${v}" ${+se.hosts[key].cloud_rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+        <select data-stimme="${key}" data-feld="cloud_rate">${TEMPI.map(([v, l]) => `<option value="${v}" ${+se.hosts[key].cloud_rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       ${probe(key)}
     </div>`;
   const stimmenTeil = `
@@ -586,6 +660,19 @@ const AKTION = {
       $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) { fehler(e); }
   },
+  vorlesen: async () => {
+    const l = lesenStand();
+    if (!l.text.trim()) { sag('Füge zuerst den Text ein, der vorgelesen werden soll.', true); $('#lesen-text').focus(); return; }
+    try {
+      S.resultId = null;
+      const job = await api('/api/vorlesen', { json: { titel: l.titel, text: l.text, cloud_voice: l.cloud_voice, local_voice: l.local_voice, cloud_rate: l.cloud_rate, stil: l.stil } });
+      S.resultId = job.result && job.result.episode_id;
+      await ladePodcasts();
+      beobachte(job);
+      zeichne();
+      $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { fehler(e); }
+  },
   abbrechen: async () => {
     if (!S.job) return;
     if (!(await frage('Auftrag abbrechen?', 'Schon gesprochene Zeilen bleiben erhalten. Ein fertiges Skript findest du als Entwurf im Archiv und kannst es später vertonen.', [{ label: 'Weiterlaufen lassen', wert: false }, { label: 'Abbrechen', wert: true, haupt: true }]))) return;
@@ -652,8 +739,10 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.wahl) { if (t.checked) S.selected.add(t.dataset.wahl); else S.selected.delete(t.dataset.wahl); zeichne(); }
   else if (t.name === 'format') S.gen.format = t.value;
+  else if (t.name === 'gen-art') { S.gen.art = t.value; zeichne(); }
+  else if (t.dataset.lesen) { lesenStand()[t.dataset.lesen] = t.dataset.lesen === 'cloud_rate' ? +t.value : t.value; if (t.dataset.lesen !== 'local_voice') zeichne(); }
   else if (t.name === 'minutes') { S.gen.minutes = +t.value; $('#stimmen-wahl').innerHTML = stimmenWahl(); }
-  else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value });
+  else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value }).then(() => { if (S.gen.art === 'vorlesen') zeichne(); });
   else if (t.name === 'sys-backend') stelleEin({ llm_backend: t.value }, 'Umgestellt.').then(() => { S.pruef.skript = ''; zeichne(); });
   else if (t.dataset.modell) stelleEin({ [t.dataset.modell]: t.value.trim() }, 'Modellname übernommen.');
   else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
@@ -661,7 +750,13 @@ document.addEventListener('change', (e) => {
   else if (t.id === 'datei-wahl') { ladeDateien(t.files); t.value = ''; }
 });
 
-document.addEventListener('input', (e) => { if (e.target.id === 'gen-topic') S.gen.topic = e.target.value; });
+document.addEventListener('input', (e) => {
+  const id = e.target.id;
+  if (id === 'gen-topic') S.gen.topic = e.target.value;
+  else if (id === 'lesen-text') { lesenStand().text = e.target.value; const z = $('#lesen-zahl'); if (z) z.textContent = lesenSchaetzung(); }
+  else if (id === 'lesen-titel') lesenStand().titel = e.target.value;
+  else if (id === 'lesen-stil') lesenStand().stil = e.target.value;
+});
 document.addEventListener('toggle', (e) => { if (e.target.id === 'mehr') S.mehr = e.target.open; }, true);
 
 document.addEventListener('submit', async (e) => {
