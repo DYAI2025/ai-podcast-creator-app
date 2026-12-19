@@ -359,3 +359,156 @@ def test_vorlesen_ueber_die_api_mit_ersetzter_cloud(monkeypatch):
     assert "geheim" not in (d / "episode.json").read_text("utf-8")
     c.delete(f"/api/podcasts/{ep['id']}")
     config.save_settings({"tts_engine": "mock"})
+
+
+def test_vorlesen_mit_betonung_je_abschnitt(monkeypatch):
+    import io
+    import wave
+
+    from podcreator import cloud_tts
+
+    sent, asked = [], []
+
+    def fake_llm(system, user, max_tokens, settings, on_progress=None):
+        asked.append(user)
+        n = user.count("\n[")  + (1 if user.startswith("[") else 0)
+        regie = [{"nr": i, "anweisung": f"Ruhig, Abschnitt {i}."} for i in range(1, n + 1) if i != 2]  # einer fehlt absichtlich
+        return {"text": json.dumps({"regie": regie}), "input_tokens": 10, "output_tokens": 10, "backend": "api", "cost_usd": 0.0}
+
+    def fake_post(url, body, key):
+        sent.append(body)
+        return 200, {"output": {"audio": {"url": f"https://example.invalid/{len(body['input']['text'])}.wav"}}}
+
+    def fake_get(url):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            w.writeframes(b"\x00\x10" * int(24000 * int(url.rsplit("/", 1)[1].split(".")[0]) * 0.068))
+        return 200, buf.getvalue()
+
+    monkeypatch.setattr(llm, "complete", fake_llm)
+    monkeypatch.setattr(llm, "status", lambda s: {"ready": True, "name": "Test", "model": "test", "keys": {}})
+    monkeypatch.setattr(cloud_tts, "_post_json", fake_post)
+    monkeypatch.setattr(cloud_tts, "_get_bytes", fake_get)
+    monkeypatch.setattr(cloud_tts.keychain, "read", lambda service: "geheim")
+    config.save_settings({"tts_engine": "dashscope"})
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    stil = "W" * 200  # volle Länge: die Regie des Abschnitts darf trotzdem nicht abgeschnitten werden
+    job = c.post("/api/vorlesen", json={"text": LESETEXT, "cloud_voice": "xunanchuan", "stil": stil, "betonung": True}).json()
+    for _ in range(200):
+        job = c.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] not in ("wartet", "laeuft"):
+            break
+        time.sleep(0.1)
+    assert job["status"] == "fertig", job
+    assert len(asked) == 1 and stil in asked[0]
+    ep = c.get(f"/api/podcasts/{job['result']['episode_id']}").json()
+    assert ep["turns"][0]["regie"] == "Ruhig, Abschnitt 1." and ep["turns"][1]["regie"] == ""
+    assert [t["text"] for t in ep["turns"]] == [t["text"] for t in __import__("podcreator.vorlesen", fromlist=["x"]).gliedern(LESETEXT)], "Wortlaut unverändert"
+    by_text = {b["input"]["text"]: b["input"]["instruction"] for b in sent}
+    first = by_text[ep["turns"][0]["text"]]
+    assert len(first) <= 200 and first.endswith("Ruhig, Abschnitt 1.")
+    assert by_text[ep["turns"][1]["text"]] == stil
+    c.delete(f"/api/podcasts/{ep['id']}")
+    config.save_settings({"tts_engine": "mock", "vorlesen": {"stil": ""}})
+
+
+def _sprech_wav(sekunden: float, sr: int = 44100) -> bytes:
+    """Ersatz für eine Sprachaufnahme: Silben aus Tönen mit kurzen Pausen, als 44,1-kHz-Stereo-WAV."""
+    import io
+    import wave
+
+    import numpy as np
+
+    t = np.arange(int(sekunden * sr)) / sr
+    silben = (np.sin(2 * np.pi * 3.0 * t) > -0.3).astype(np.float32)  # dreimal pro Sekunde kurz Stille
+    a = 0.3 * np.sin(2 * np.pi * 180 * t) * silben
+    stereo = np.stack([a, a * 0.5], axis=1)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((stereo * 32767).astype(np.int16).tobytes())
+    return buf.getvalue()
+
+
+def test_stimmen_werkstatt_klonen_variante_loeschen(monkeypatch):
+    from podcreator import cloud_tts, stimmen
+
+    calls = []
+
+    def fake_post(url, body, key):
+        calls.append((url, body))
+        inp = body["input"]
+        if url.endswith("/tts/customization"):
+            if inp["action"] == "create_voice":
+                assert inp["audio"].startswith("data:audio/wav;base64,") and inp["target_model"] == "qwen-audio-3.1-tts-flash"
+                return 200, {"output": {"voice_id": f"qwen-audio-3.1-tts-flash-{inp['prefix']}-{len(calls)}"}}
+            if inp["action"] == "query_voice":
+                return 200, {"output": {"status": "OK"}}
+            if inp["action"] == "delete_voice":
+                return 200, {"output": {}}
+        return 200, {"output": {"audio": {"url": "https://example.invalid/40.wav"}}}
+
+    def fake_get(url):
+        import io
+        import wave
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            w.writeframes(b"\x00\x10" * 24000 * 3)
+        return 200, buf.getvalue()
+
+    monkeypatch.setattr(cloud_tts, "_post_json", fake_post)
+    monkeypatch.setattr(cloud_tts, "_get_bytes", fake_get)
+    monkeypatch.setattr(stimmen.keychain, "read", lambda service: "geheim")
+    monkeypatch.setattr(stimmen.keychain, "exists", lambda service: True)
+    import podcreator.server as srv
+    monkeypatch.setattr(srv.keychain, "exists", lambda service: True)
+    monkeypatch.setattr(cloud_tts.keychain, "read", lambda service: "geheim")
+    monkeypatch.setattr(stimmen.time, "sleep", lambda s: None)
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+
+    def warte(job):
+        for _ in range(200):
+            job = c.get(f"/api/jobs/{job['id']}").json()
+            if job["status"] not in ("wartet", "laeuft"):
+                return job
+            time.sleep(0.05)
+        return job
+
+    # Prüfen: falsches Format, zu kurz, zu lang wird gekürzt, Stereo wird mono
+    assert c.post("/api/stimmen/pruefen", files={"datei": ("x.ogg", b"123", "audio/ogg")}).status_code == 422
+    kurz = c.post("/api/stimmen/pruefen", files={"datei": ("kurz.wav", _sprech_wav(3), "audio/wav")}).json()
+    assert kurz["probleme"] and "5" in kurz["probleme"][0]
+    lang = c.post("/api/stimmen/pruefen", files={"datei": ("lang.wav", _sprech_wav(26), "audio/wav")}).json()
+    assert lang["probleme"] == [] and lang["gekuerzt"] and lang["abtastrate"] == 44100 and lang["kanaele"] == 2 and 25.5 < lang["dauer_s"] < 26.5
+
+    # Klonen nur mit Einwilligung
+    r = c.post("/api/stimmen/klonen", json={"marke": lang["marke"], "name": "Meine Stimme", "einwilligung": False})
+    assert r.status_code == 422
+    r = c.post("/api/stimmen/klonen", json={"marke": lang["marke"], "name": "Meine Stimme", "einwilligung": True, "wortlaut": "Hallo.", "geschlecht": "m"}).json()
+    k = r["stimme"]["kennung"]
+    assert warte(r["auftrag"])["status"] == "fertig"
+    e = next(x for x in c.get("/api/stimmen").json()["eigene"] if x["kennung"] == k)
+    assert e["cloud"] and e["lokal"] and 19.5 < e["dauer_s"] < 20.5, "auf 20 s gekürzt"
+    assert cloud_tts.stimme("eigen:" + k)["voice"].startswith("qwen-audio-3.1-tts-flash-meinestim")
+    assert "geheim" not in (stimmen.pfad(k) / "stimme.json").read_text("utf-8")
+    assert c.post("/api/stimmen/klonen", json={"marke": lang["marke"], "name": "Meine Stimme", "einwilligung": True}).status_code in (404, 422)
+
+    # In Auswahllisten und als Vorlesestimme nutzbar
+    assert {"key": "eigen:" + k, "label": "Meine Stimme", "cloud": True, "lokal": True} in c.get("/api/voices").json()["eigene"]
+    assert c.post("/api/settings", json={"hosts": {"JONAS": {"cloud_voice": "eigen:" + k}}}).status_code == 200
+    assert c.post("/api/settings", json={"hosts": {"JONAS": {"cloud_voice": "eigen:gibtsnicht"}}}).status_code == 422
+
+    # Variante: tiefer, Tempo gleich
+    v = c.post(f"/api/stimmen/{k}/variante", json={"halbtoene": -2, "klang": "dunkler"}).json()
+    assert warte(v["auftrag"])["status"] == "fertig"
+    vk = v["stimme"]["kennung"]
+    assert v["stimme"]["name"] == "Meine Stimme, 2 Halbtöne tiefer, dunkler" and abs(v["stimme"]["dauer_s"] - e["dauer_s"]) < 0.3
+
+    # Löschen: hier und in der Cloud, Einstellung fällt auf die Voreinstellung zurück
+    assert c.delete(f"/api/stimmen/{k}").json()["ok"]
+    assert any(b["input"].get("action") == "delete_voice" for _, b in calls)
+    assert c.get("/api/settings").json()["hosts"]["JONAS"]["cloud_voice"] == config.DEFAULTS["hosts"]["JONAS"]["cloud_voice"]
+    c.delete(f"/api/stimmen/{vk}")
+    assert c.get("/api/stimmen").json()["eigene"] == []

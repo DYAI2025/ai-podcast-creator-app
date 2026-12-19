@@ -72,6 +72,17 @@ class CloudError(Exception):
     pass
 
 
+def stimme(schluessel: str) -> dict | None:
+    """Mitgelieferte Stimme oder eigene aus der Stimmen-Werkstatt ("eigen:<kennung>")."""
+    if schluessel in VOICES:
+        return VOICES[schluessel]
+    if str(schluessel).startswith("eigen:"):
+        from . import stimmen
+
+        return stimmen.cloud_stimme(schluessel)
+    return None
+
+
 def tempo_wert(wert) -> float:
     """Sprechtempo auf den Bereich begrenzen, in dem es noch natürlich klingt."""
     try:
@@ -121,9 +132,9 @@ class CloudWorker:
         return self.host + path, body
 
     def synth(self, text: str, speaker: str, instruct: str, language: str, out_path: str) -> dict:
-        voice = VOICES.get(speaker)
+        voice = stimme(speaker)
         if not voice:
-            raise CloudError(f"Die Cloud-Stimme {speaker!r} gibt es nicht.")
+            raise CloudError(f"Die Cloud-Stimme {speaker!r} gibt es nicht oder sie ist in der Cloud noch nicht bereit.")
         url, body = self._request(voice, text, instruct, self._rates.get(speaker, 1.0))
         t0 = time.time()
         last = ""

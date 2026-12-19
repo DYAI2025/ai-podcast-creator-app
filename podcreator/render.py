@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -37,7 +38,10 @@ def instruct_for(host: dict, regie: str, settings: dict, regie_lang: str) -> str
         return ""  # die Vorlagenstimmen nehmen keine Anweisung an
     want = "de" if config.is_cloud(settings) else "en"
     persona = host.get("persona_de" if want == "de" else "persona", "").strip()
-    return " ".join(x for x in (persona, regie.strip() if regie_lang == want else "") if x)
+    regie = regie.strip() if regie_lang == want else ""
+    if persona and regie and len(persona) + len(regie) + 1 > 200:  # der Dienst nimmt 200 Zeichen; die Regie der Zeile soll nicht abgeschnitten werden
+        persona = persona[: max(0, 200 - len(regie) - 2)].rstrip(" ,;") + "."
+    return " ".join(x for x in (persona, regie) if x)
 
 
 def _plausible(text: str, dur: float) -> bool:
@@ -224,13 +228,17 @@ def render(
     return ep
 
 
-def sample(host_key: str, settings: dict, log: Callable[[str], None]) -> str:
-    """Kurze Stimmprobe für einen Host; gibt den Dateinamen im Ordner stimmproben zurück."""
-    host = settings["hosts"][host_key]
+def sample(host_key: str, settings: dict, log: Callable[[str], None], stimme: str | None = None) -> str:
+    """Kurze Stimmprobe für einen Host oder eine eigene Stimme; gibt den Dateinamen im Ordner stimmproben zurück."""
+    if stimme:  # eigene Stimme aus der Stimmen-Werkstatt, mit der Sprachausgabe, die gerade gewählt ist
+        host_key = "eigen"
+        host = {"name": stimme.split(":", 1)[-1], "cloud_voice": stimme, "local_voice": stimme, "speaker": "ryan", "cloud_rate": 1.0, "persona_de": "", "persona": ""}
+    else:
+        host = settings["hosts"][host_key]
     voice = voice_for(host, settings)
     out_dir = config.DATA_DIR / "stimmproben"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"{host_key.lower()}_{voice}_{int(time.time())}.wav"
+    name = re.sub(r"[^a-z0-9_]", "_", f"{host_key.lower()}_{voice}_{int(time.time())}".lower()) + ".wav"
     for old in out_dir.glob(f"{host_key.lower()}_*.wav"):
         old.unlink(missing_ok=True)
     if not config.is_cloud(settings):
@@ -238,7 +246,8 @@ def sample(host_key: str, settings: dict, log: Callable[[str], None]) -> str:
     worker = tts.get_worker(settings)
     regie = "Warm, einladend, lebendig." if config.is_cloud(settings) else "Warm, welcoming, lively."
     lang = "de" if config.is_cloud(settings) else "en"
-    res = synth_line(worker, SAMPLE_TEXT[host_key], voice, instruct_for(host, regie, settings, lang), settings.get("tts_language", "German"), str(out_dir / name))
+    text = SAMPLE_TEXT.get(host_key, "Hallo, das ist meine neue Stimme. Ich lese dir gern etwas vor, ruhig und deutlich. Klingt das so, wie du es dir vorgestellt hast?")
+    res = synth_line(worker, text, voice, instruct_for(host, regie, settings, lang), settings.get("tts_language", "German"), str(out_dir / name))
     a, sr = audio.read_wav(out_dir / name)
     audio.write_wav(out_dir / name, audio.level(audio.trim(a, sr)), sr)
     log(f"Stimmprobe {host['name']} ({voice}): {res['audio_s']:.1f} s Audio in {res['proc_s']:.0f} s.")

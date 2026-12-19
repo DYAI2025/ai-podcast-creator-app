@@ -81,18 +81,51 @@ class MlxClone:
         import numpy as np
 
         speaker = str(req["speaker"]).lower()
-        if speaker not in self.speakers:
-            raise ValueError(f"Für {speaker!r} liegt keine Vorlagenstimme in {self.voices_dir}. Vorhanden: {', '.join(self.speakers) or 'keine'}")
-        with open(os.path.join(self.voices_dir, speaker + ".txt"), encoding="utf-8") as f:
-            ref_text = f.read().strip()
+        if speaker.startswith("eigen:"):  # selbst entworfene oder geklonte Stimme aus der Stimmen-Werkstatt
+            from podcreator import stimmen
+
+            vorlage = stimmen.lokale_vorlage(speaker)
+            if not vorlage:
+                raise ValueError(f"Die eigene Stimme {speaker[6:]!r} hat keine Vorlage mit Wortlaut; lokal lässt sie sich nicht nutzen.")
+            ref_audio, ref_text = vorlage
+        else:
+            if speaker not in self.speakers:
+                raise ValueError(f"Für {speaker!r} liegt keine Vorlagenstimme in {self.voices_dir}. Vorhanden: {', '.join(self.speakers) or 'keine'}")
+            with open(os.path.join(self.voices_dir, speaker + ".txt"), encoding="utf-8") as f:
+                ref_text = f.read().strip()
+            ref_audio = os.path.join(self.voices_dir, speaker + ".wav")
         results = list(
             self.model.generate(
                 text=req["text"],
-                ref_audio=os.path.join(self.voices_dir, speaker + ".wav"),
+                ref_audio=ref_audio,
                 ref_text=ref_text,
                 lang_code=req.get("language") or "German",
             )
         )
+        if not results:
+            raise RuntimeError("Das Modell hat kein Audio geliefert.")
+        audio = np.concatenate([np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in results])
+        return write_wav(req["out"], audio, getattr(results[0], "sample_rate", SAMPLE_RATE))
+
+
+class MlxDesign:
+    """Qwen3-TTS VoiceDesign über mlx-audio: erfindet eine Stimme aus einer Beschreibung (im Feld instruct)."""
+
+    name = "mlx_design"
+    speakers: list[str] = []
+
+    def __init__(self, model_id: str):
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        from mlx_audio.tts.utils import load_model
+
+        self.model = load_model(model_id)
+
+    def synth(self, req: dict) -> float:
+        import numpy as np
+
+        if not (req.get("instruct") or "").strip():
+            raise ValueError("Zum Entwerfen braucht es eine Beschreibung der Stimme.")
+        results = list(self.model.generate_voice_design(text=req["text"], instruct=req["instruct"], language=req.get("language") or "German"))
         if not results:
             raise RuntimeError("Das Modell hat kein Audio geliefert.")
         audio = np.concatenate([np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in results])
@@ -138,6 +171,8 @@ def main() -> None:
             engine = Mock()
         elif args.engine == "mlx_clone":
             engine = MlxClone(args.model, args.voices)
+        elif args.engine == "mlx_design":
+            engine = MlxDesign(args.model)
         else:
             engine = MlxCustomVoice(args.model)
     except Exception as exc:

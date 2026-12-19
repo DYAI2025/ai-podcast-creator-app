@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -13,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, tts, vorlesen
+from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, stimmen, tts, vorlesen
 
 app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
 _LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -78,7 +79,16 @@ def formats():
 def voices():
     out = {sex: [(k, v["label"]) for k, v in cloud_tts.VOICES.items() if v["sex"] == sex] for sex in ("f", "m")}
     out["ohne_regie"] = [k for k, v in cloud_tts.VOICES.items() if not v.get("regie")]  # nehmen keine Sprechanweisung an
+    out["eigene"] = [{"key": e["schluessel"], "label": e["name"], "cloud": e["cloud"], "lokal": e["lokal"]} for e in stimmen.alle()]
     return out
+
+
+def _cloud_stimme_ok(key: str) -> bool:
+    return cloud_tts.stimme(key) is not None
+
+
+def _lokale_stimme_ok(key: str) -> bool:
+    return key in ("mara", "jonas") or (str(key).startswith("eigen:") and stimmen.lokale_vorlage(key) is not None)
 
 
 # ---------- Kontexte ----------
@@ -174,6 +184,7 @@ class VorlesenIn(BaseModel):
     local_voice: str | None = None
     cloud_rate: float | None = None
     stil: str | None = None
+    betonung: bool = False  # je Abschnitt eine Sprechanweisung vom Sprachmodell; kostet einen Aufruf
 
 
 @app.post("/api/vorlesen")
@@ -187,20 +198,22 @@ def vorlesen_starten(body: VorlesenIn):
     s = config.load_settings()
     wahl = dict(s["vorlesen"])
     if body.cloud_voice is not None:
-        if body.cloud_voice not in cloud_tts.VOICES:
-            raise HTTPException(422, "Unbekannte Cloud-Stimme.")
+        if not _cloud_stimme_ok(body.cloud_voice):
+            raise HTTPException(422, "Unbekannte oder noch nicht bereite Cloud-Stimme.")
         wahl["cloud_voice"] = body.cloud_voice
     if body.local_voice is not None:
-        if body.local_voice not in ("mara", "jonas"):
-            raise HTTPException(422, "Unbekannte lokale Stimme.")
+        if not _lokale_stimme_ok(body.local_voice):
+            raise HTTPException(422, "Diese Stimme lässt sich lokal nicht nutzen.")
         wahl["local_voice"] = body.local_voice
     if body.cloud_rate is not None:
         wahl["cloud_rate"] = cloud_tts.tempo_wert(body.cloud_rate)
     if body.stil is not None:
         wahl["stil"] = body.stil.strip()[: vorlesen.MAX_STIL]
     _busy_check()
+    if body.betonung and not llm.status(s)["ready"]:
+        raise HTTPException(422, "Für die Betonung je Abschnitt fehlt der Zugang zum Sprachmodell (Einstellungen, Zugänge).")
     config.save_settings({"vorlesen": wahl})  # die nächste Lesung startet mit derselben Wahl
-    weiblich = cloud_tts.VOICES[wahl["cloud_voice"]]["sex"] == "f"
+    weiblich = (cloud_tts.stimme(wahl["cloud_voice"]) or {}).get("sex") == "f"
     vorleser = {
         "name": "Vorleser",
         "cloud_voice": wahl["cloud_voice"],
@@ -209,12 +222,13 @@ def vorlesen_starten(body: VorlesenIn):
         "cloud_rate": wahl["cloud_rate"],
         "persona_de": wahl["stil"] or vorlesen.STANDARD_STIL,
         "persona": "",
+        "stil": wahl["stil"],
     }
     try:
         ep = library.create_lesung(body.titel, text, vorleser)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    job = jobs.submit("vertonen", {"episode_id": ep["id"]})
+    job = jobs.submit("vorlesen", {"episode_id": ep["id"], "betonung": body.betonung})
     job.result = {"episode_id": ep["id"]}
     return job.view()
 
@@ -316,8 +330,10 @@ def settings_post(body: dict):
         sp, cv = host.get("speaker"), host.get("cloud_voice")
         if sp is not None and not re.fullmatch(r"[a-z_]{2,20}", str(sp)):
             raise HTTPException(422, "Ungültiger Sprechername.")
-        if cv is not None and cv not in cloud_tts.VOICES:
-            raise HTTPException(422, "Unbekannte Cloud-Stimme.")
+        if cv is not None and not _cloud_stimme_ok(cv):
+            raise HTTPException(422, "Unbekannte oder noch nicht bereite Cloud-Stimme.")
+        if host.get("local_voice") is not None and not _lokale_stimme_ok(host["local_voice"]):
+            raise HTTPException(422, "Diese Stimme lässt sich lokal nicht nutzen.")
         if host.get("cloud_rate") is not None:
             try:
                 host["cloud_rate"] = cloud_tts.tempo_wert(float(host["cloud_rate"]))
@@ -419,6 +435,193 @@ def voice_sample_file(name: str):
 
 
 # ---------- Oberfläche ----------
+
+# ---------- Stimmen-Werkstatt ----------
+
+def _stimme(kennung: str) -> dict:
+    try:
+        return stimmen.laden(kennung)
+    except KeyError:
+        raise HTTPException(404, "Stimme nicht gefunden.") from None
+
+
+@app.get("/api/stimmen")
+def stimmen_liste():
+    s = config.load_settings()
+    return {
+        "eigene": [stimmen.oeffentlich(stimmen.nachsehen(e["kennung"], s)) if not e["cloud"] and not e["cloud_fehler"] else e for e in stimmen.alle()],
+        "lesetext": stimmen.LESETEXT,
+        "cloud_moeglich": keychain.exists(s.get("dashscope_keychain_service", "")),
+        "lokal": lokal.zustand(s),
+    }
+
+
+@app.post("/api/stimmen/pruefen")
+async def stimme_pruefen(datei: UploadFile = File(...)):
+    try:
+        return stimmen.pruefe_aufnahme(await datei.read(), datei.filename or "")
+    except stimmen.StimmenError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+class KlonIn(BaseModel):
+    marke: str
+    name: str
+    einwilligung: bool = False
+    wortlaut: str = ""
+    geschlecht: str = ""
+
+
+def _cloud_auftrag(kennung: str) -> dict | None:
+    s = config.load_settings()
+    if not keychain.exists(s.get("dashscope_keychain_service", "")):
+        return None
+    _busy_check()
+    return jobs.submit("stimme_cloud", {"kennung": kennung}).view()
+
+
+@app.post("/api/stimmen/klonen")
+def stimme_klonen(body: KlonIn):
+    if not body.einwilligung:
+        raise HTTPException(422, "Klonen geht nur mit deiner eigenen Stimme oder mit der Einwilligung der Person, die spricht.")
+    try:
+        wav = stimmen.eingang_wav(body.marke)
+    except KeyError:
+        raise HTTPException(404, "Die Aufnahme ist nicht mehr da. Bitte noch einmal auswählen.") from None
+    _busy_check()
+    try:
+        s = stimmen.anlegen(body.name, "klon", wav, body.wortlaut, herkunft="Aufnahme", geschlecht=body.geschlecht if body.geschlecht in ("f", "m") else "",
+                            einwilligung={"bestaetigt": True, "zeit": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    except stimmen.StimmenError as exc:
+        raise HTTPException(422, str(exc)) from None
+    wav.unlink(missing_ok=True)
+    return {"stimme": stimmen.oeffentlich(s), "auftrag": _cloud_auftrag(s["kennung"])}
+
+
+class EntwurfIn(BaseModel):
+    beschreibung: str
+    anzahl: int = 2
+
+
+@app.post("/api/stimmen/entwerfen")
+def stimme_entwerfen(body: EntwurfIn):
+    b = body.beschreibung.strip()
+    if len(b) < 10:
+        raise HTTPException(422, "Beschreibe die Stimme in ein, zwei Sätzen: wer spricht, wie tief, wie schnell, in welcher Haltung.")
+    if not lokal.zustand(config.load_settings())["entwurf"]:
+        raise HTTPException(422, "Zum Entwerfen fehlt das Entwurfsmodell. Es lässt sich hier in der Werkstatt laden.")
+    _busy_check()
+    return jobs.submit("stimme_entwerfen", {"beschreibung": b[:1000], "anzahl": max(1, min(3, body.anzahl))}).view()
+
+
+@app.post("/api/stimmen/entwurfsmodell")
+def stimme_entwurfsmodell():
+    z = lokal.zustand(config.load_settings())
+    if not z["moeglich"]:
+        raise HTTPException(422, "Entwerfen läuft nur auf Macs mit Apple-Chip.")
+    if z["entwurf"]:
+        raise HTTPException(409, "Das Entwurfsmodell ist schon da.")
+    _busy_check()
+    return jobs.submit("design_modell", {}).view()
+
+
+@app.get("/api/stimmen/entwurf/{name}")
+def stimme_entwurf_datei(name: str):
+    try:
+        return FileResponse(stimmen.entwurf_wav(name), media_type="audio/wav")
+    except KeyError:
+        raise HTTPException(404, "Nicht gefunden.") from None
+
+
+class UebernehmenIn(BaseModel):
+    entwurf: str
+    name: str
+    beschreibung: str = ""
+    geschlecht: str = ""
+
+
+@app.post("/api/stimmen/uebernehmen")
+def stimme_uebernehmen(body: UebernehmenIn):
+    try:
+        quelle = stimmen.entwurf_wav(body.entwurf)
+    except KeyError:
+        raise HTTPException(404, "Der Entwurf ist nicht mehr da.") from None
+    _busy_check()
+    vorlage = stimmen.als_vorlage_24k(quelle)
+    try:
+        s = stimmen.anlegen(body.name, "entwurf", vorlage, stimmen.ENTWURF_TEXT, herkunft="Entwurf aus einer Beschreibung",
+                            beschreibung=body.beschreibung.strip()[:1000], geschlecht=body.geschlecht if body.geschlecht in ("f", "m") else "")
+    except stimmen.StimmenError as exc:
+        raise HTTPException(422, str(exc)) from None
+    finally:
+        vorlage.unlink(missing_ok=True)
+    return {"stimme": stimmen.oeffentlich(s), "auftrag": _cloud_auftrag(s["kennung"])}
+
+
+class VarianteIn(BaseModel):
+    halbtoene: float = 0
+    klang: str = ""
+    name: str = ""
+
+
+@app.post("/api/stimmen/{kennung}/variante")
+def stimme_variante(kennung: str, body: VarianteIn):
+    _stimme(kennung)
+    _busy_check()
+    try:
+        s = stimmen.variante(kennung, body.halbtoene, body.klang, body.name)
+    except stimmen.StimmenError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"stimme": stimmen.oeffentlich(s), "auftrag": _cloud_auftrag(s["kennung"])}
+
+
+@app.post("/api/stimmen/{kennung}/cloud")
+def stimme_cloud(kennung: str):
+    _stimme(kennung)
+    a = _cloud_auftrag(kennung)
+    if not a:
+        raise HTTPException(422, "Für Cloud-Stimmen fehlt der Alibaba-Schlüssel (Einstellungen, Zugänge).")
+    return a
+
+
+@app.post("/api/stimmen/{kennung}/hoerprobe")
+def stimme_hoerprobe(kennung: str):
+    e = stimmen.oeffentlich(_stimme(kennung))
+    s = config.load_settings()
+    if config.is_cloud(s) and not e["cloud"]:
+        raise HTTPException(422, "Die Stimme ist in der Cloud noch nicht bereit.")
+    if s.get("tts_engine") == "mlx_clone" and not e["lokal"]:
+        raise HTTPException(422, "Für die lokale Nutzung fehlt der Wortlaut der Aufnahme.")
+    _busy_check()
+    return jobs.submit("stimmprobe", {"stimme": e["schluessel"], "host": ""}).view()
+
+
+@app.get("/api/stimmen/{kennung}/vorlage")
+def stimme_vorlage(kennung: str):
+    _stimme(kennung)
+    return FileResponse(stimmen.pfad(kennung) / "probe.wav", media_type="audio/wav")
+
+
+@app.delete("/api/stimmen/{kennung}")
+def stimme_loeschen(kennung: str):
+    _stimme(kennung)
+    _busy_check()
+    s = config.load_settings()
+    key = "eigen:" + kennung
+    hinweise = stimmen.loeschen(kennung, s)
+    # Wo die Stimme eingestellt war, gilt wieder die Voreinstellung
+    aenderung: dict = {}
+    for h, werte in s["hosts"].items():
+        neu = {f: config.DEFAULTS["hosts"][h][f] for f in ("cloud_voice", "local_voice") if werte.get(f) == key}
+        if neu:
+            aenderung.setdefault("hosts", {})[h] = neu
+    v = {f: config.DEFAULTS["vorlesen"][f] for f in ("cloud_voice", "local_voice") if s["vorlesen"].get(f) == key}
+    if v:
+        aenderung["vorlesen"] = v
+    if aenderung:
+        config.save_settings(aenderung)
+    return {"ok": True, "hinweise": hinweise}
+
 
 @app.get("/")
 def index():

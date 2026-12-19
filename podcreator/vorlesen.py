@@ -90,3 +90,52 @@ def gliedern(text: str) -> list[dict]:
 
 def anzahl_woerter(text: str) -> int:
     return len((text or "").split())
+
+
+REGIE_SYSTEM = (
+    "Du bist Sprechregisseur für eine deutsche Sprachsynthese. Du bekommst einen Text in nummerierten Abschnitten. "
+    "Für jeden Abschnitt schreibst du eine kurze Sprechanweisung auf Deutsch, drei bis zehn Wörter: Haltung, Tempo, "
+    "was betont wird. Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, "
+    "nicht Bühne und nicht Werbung. Die meisten Abschnitte bleiben ruhig; mehr Nachdruck nur, wo der Text selbst "
+    "zuspitzt. Keine Anweisungen wie begeistert, euphorisch, dramatisch oder übertrieben."
+)
+REGIE_JE_AUFRUF = 60  # Abschnitte pro Anfrage, damit auch lange Texte in die Antwort passen
+
+
+def regie_auftrag(abschnitte: list[str], stil: str) -> str:
+    teile = "\n".join(f"[{i}] {t}" for i, t in enumerate(abschnitte, 1))
+    grund = f"Grundhaltung für den ganzen Text, von der Hörerin vorgegeben: {stil}\n\n" if stil else ""
+    return (
+        f"{grund}TEXT IN ABSCHNITTEN:\n{teile}\n\n"
+        'Antworte nur mit JSON: {"regie": [{"nr": 1, "anweisung": "…"}, …]}, '
+        f"genau ein Eintrag je Abschnitt, nr 1 bis {len(abschnitte)}."
+    )
+
+
+def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschritt, abgebrochen) -> dict:
+    """Schreibt je Abschnitt eine Sprechanweisung in turn["regie"]. Der Text der Abschnitte bleibt, wie er ist."""
+    from . import llm, scriptgen
+
+    kosten = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    for start in range(0, len(turns), REGIE_JE_AUFRUF):
+        if abgebrochen():
+            break
+        stueck = turns[start : start + REGIE_JE_AUFRUF]
+        daten, nutz = scriptgen._ask_json(
+            REGIE_SYSTEM, regie_auftrag([t["text"] for t in stueck], stil), 4000, settings, say, "Betonung planen"
+        )
+        for k in kosten:
+            kosten[k] += nutz.get(k, 0) or 0
+        je_nr = {}
+        for e in daten.get("regie") or []:
+            try:
+                je_nr[int(e.get("nr"))] = scriptgen._clean_line(e.get("anweisung", ""))[:90]
+            except (TypeError, ValueError, AttributeError):
+                continue
+        for i, t in enumerate(stueck, 1):
+            t["regie"] = je_nr.get(i, "")
+        fortschritt(min(1.0, (start + len(stueck)) / len(turns)))
+    fehlt = sum(1 for t in turns if not t.get("regie"))
+    if fehlt:
+        say(f"Für {fehlt} von {len(turns)} Abschnitten kam keine Anweisung zurück; sie werden mit der Grundhaltung gelesen.")
+    return {**kosten, "wer": llm.status(settings)}

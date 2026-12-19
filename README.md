@@ -20,6 +20,20 @@ Credentials entered in the app are stored in the macOS Keychain. Source excerpts
 
 The packaged app keeps its library in `~/Library/Application Support/Podcast-Terminal/library`. You can play saved episodes offline. Cloud generation, fetching YouTube transcripts and first-time downloads require internet access.
 
+## Read your own text aloud
+
+In **Generator**, choose **Eigenen Text vorlesen** (Read your own text). Paste a text, pick a voice and speaking rate, and optionally describe the delivery in one line (tone, attitude, what to stress). The wording is spoken as is. Only formatting characters (Markdown hashes, asterisks, link targets) are dropped. Paragraphs, headings and list items get their own pauses. An optional switch lets the script model write a short speaking instruction for each section; it costs one model call and can sound more staged than the default. The reading is saved like an episode, with the original text as `text.txt` next to the MP3.
+
+## Voice workshop
+
+**Stimmen-Werkstatt** (key 6) creates your own voices. They then appear in the voice lists for reading aloud and for both hosts.
+
+- **Clone** from a recording: WAV, MP3 or M4A, up to 10 MB, 10–20 seconds of one person speaking (5 s minimum, 60 s maximum; longer files are cut to the first 20 s), no music or noise, sample rate of 16 kHz or more (24 kHz recommended). The app measures the file and reports problems before anything is sent. Cloning requires confirming that it is your own voice or that the speaker consented. The recording is sent to Alibaba Cloud (Singapore), which creates the voice for `qwen-audio-3.1-tts-flash`; tested on 2026-12-19, the voice was ready in about 15 s.
+- **Design** from a description: runs locally with Qwen3-TTS VoiceDesign (`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit`, about 2.9 GB, downloaded on request). On the tested M1, two drafts took 75 s. A chosen draft becomes the voice's reference recording and is then cloned to the cloud. Designing voices from a description through Alibaba's API was rejected for the Singapore key in our test, so the app does not use it.
+- **Variant**: a new voice from the same reference, shifted up to 3 semitones or with a darker or brighter sound; the tempo stays the same.
+
+Deleting a voice removes it locally and at Alibaba (an account holds up to 1,000 custom voices).
+
 ## What the evidence check does
 
 The pipeline imports sources, builds a storyboard, looks for quoted passages in those sources, generates dialogue for two hosts, synthesizes the audio, and mixes it to MP3 with ffmpeg. It handles one generation job at a time. Scanned PDFs without a text layer are not supported.

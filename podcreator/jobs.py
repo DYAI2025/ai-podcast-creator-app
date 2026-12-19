@@ -11,12 +11,15 @@ import time
 import traceback
 import uuid
 
-from . import config, ingest, library, llm, lokal, render, scriptgen, tts
+from . import config, ingest, library, llm, lokal, render, scriptgen, stimmen, tts, vorlesen
 
 # Anteil jeder Stufe am Gesamtfortschritt einer Generierung
 WEIGHTS = {"kontext": 0.01, "storyboard": 0.08, "pruefung": 0.01, "skript": 0.10, "stimmen": 0.78, "schnitt": 0.02}
 STAGES = list(WEIGHTS)
 LOKAL_WEIGHTS = {"bausteine": 0.15, "modell": 0.85}
+LESEN_WEIGHTS = {"betonung": 0.15, "stimmen": 0.8, "schnitt": 0.05}
+# Aufträge der Stimmen-Werkstatt haben je nur eine Stufe
+WERKSTATT = {"stimme_entwerfen": "entwerfen", "stimme_cloud": "cloud", "design_modell": "modell"}
 STAGE_LABEL = {
     "kontext": "Kontext lesen",
     "storyboard": "Fakten und Storyboard",
@@ -26,6 +29,9 @@ STAGE_LABEL = {
     "schnitt": "Schneiden und kodieren",
     "bausteine": "Bausteine laden",
     "modell": "Sprachmodell laden",
+    "betonung": "Betonung planen",
+    "entwerfen": "Stimmen entwerfen",
+    "cloud": "Stimme in der Cloud anlegen",
 }
 
 
@@ -55,8 +61,10 @@ class Job:
     def overall(self) -> float:
         if self.status == "fertig":
             return 1.0
-        gewichte = LOKAL_WEIGHTS if self.kind == "lokal" else WEIGHTS
-        stages = STAGES if self.kind == "generieren" else list(LOKAL_WEIGHTS) if self.kind == "lokal" else ["stimmen", "schnitt"]
+        if self.kind in WERKSTATT:
+            return self.stage_progress
+        gewichte = LOKAL_WEIGHTS if self.kind == "lokal" else LESEN_WEIGHTS if self.kind == "vorlesen" else WEIGHTS
+        stages = {"generieren": STAGES, "lokal": list(LOKAL_WEIGHTS), "vorlesen": list(LESEN_WEIGHTS)}.get(self.kind, ["stimmen", "schnitt"])
         total = sum(gewichte[s] for s in stages)
         done = 0.0
         for s in stages:
@@ -80,7 +88,7 @@ class Job:
             "log": self.log[-200:],
             "result": self.result,
             "error": self.error,
-            "params": {k: v for k, v in self.params.items() if k in ("topic", "format", "minutes", "episode_id", "host")},
+            "params": {k: v for k, v in self.params.items() if k in ("topic", "format", "minutes", "episode_id", "host", "betonung", "kennung", "anzahl", "stimme")},
         }
 
 
@@ -123,7 +131,7 @@ def cancel(job_id: str) -> bool:
     if not job or job.status not in ("wartet", "laeuft"):
         return False
     job.cancel.set()
-    if job.status == "laeuft" and job.stage == "stimmen":
+    if job.status == "laeuft" and job.stage in ("stimmen", "entwerfen"):
         tts.kill_worker()
     return True
 
@@ -143,7 +151,7 @@ def _loop() -> None:
         except render.Cancelled:
             job.status = "abgebrochen"
             job.say("Abgebrochen. Bereits gesprochene Zeilen bleiben erhalten und werden beim nächsten Vertonen übernommen.")
-        except (llm.LLMError, tts.TTSError, ingest.IngestError, ValueError) as exc:
+        except (llm.LLMError, tts.TTSError, ingest.IngestError, stimmen.StimmenError, lokal.LokalError, ValueError) as exc:
             job.status, job.error = "fehler", str(exc)
             job.say(f"Fehler: {exc}")
         except Exception as exc:  # unerwartet: Meldung zeigen, Details ins Log
@@ -187,9 +195,35 @@ def _run_job(job: Job) -> None:
             raise render.Cancelled() from None
         return
 
+    if job.kind == "design_modell":
+        job.set("modell", 0.0)
+        try:
+            lokal.lade_bausteine(job.say, job.cancel.is_set)
+            lokal.lade_modell(stimmen.DESIGN_MODELL, stimmen.DESIGN_MODELL_GB, job.say, lambda f: job.set("modell", f), job.cancel.is_set)
+        except lokal.Abgebrochen:
+            raise render.Cancelled() from None
+        job.say("Das Entwurfsmodell ist bereit.")
+        return
+
+    if job.kind == "stimme_entwerfen":
+        job.set("entwerfen", 0.02)
+        job.result = {"entwuerfe": []}
+        namen = stimmen.entwerfen(p["beschreibung"], int(p["anzahl"]), settings, job.say, lambda f: job.set("entwerfen", f), job.cancel.is_set)
+        job.result = {"entwuerfe": namen}
+        if job.cancel.is_set():
+            raise render.Cancelled()
+        return
+
+    if job.kind == "stimme_cloud":
+        job.set("cloud", 0.1)
+        stimmen.in_cloud_bringen(p["kennung"], settings, job.say, job.cancel.is_set)
+        job.result = {"kennung": p["kennung"]}
+        job.set("cloud", 1.0)
+        return
+
     if job.kind == "stimmprobe":
         job.set("stimmen", 0.1)
-        job.result = {"sample": render.sample(p["host"], settings, job.say)}
+        job.result = {"sample": render.sample(p.get("host", ""), settings, job.say, p.get("stimme"))}
         return
 
     if job.kind == "generieren":
@@ -208,9 +242,25 @@ def _run_job(job: Job) -> None:
         cost = script["llm"].get("cost_usd") or 0
         job.say(f"Skript gespeichert: „{ep['titel']}“." + (f" API-Kosten rund {cost:.2f} US-Dollar.".replace(".", ",", 1) if cost else ""))
         ep_id = ep["id"]
-    else:  # vertonen
+    else:  # vertonen oder vorlesen
         ep_id = p["episode_id"]
         job.result = {"episode_id": ep_id}
+
+    if job.kind == "vorlesen" and p.get("betonung"):
+        job.set("betonung", 0.0)
+        ep = library.load(ep_id)
+        if settings.get("tts_engine") == "mlx_clone":
+            job.say("Die lokalen Stimmen nehmen keine Sprechanweisungen an; die Betonung je Abschnitt entfällt.")
+        else:
+            job.say(f"Betonung wird geplant: {len(ep['turns'])} Abschnitte, der Wortlaut bleibt unverändert.")
+            res = vorlesen.plane_betonung(ep["turns"], (ep.get("vorleser") or {}).get("stil", ""), settings, job.say, lambda f: job.set("betonung", f), job.cancel.is_set)
+            if job.cancel.is_set():
+                raise render.Cancelled()
+            ep["regie_sprache"] = "de"
+            ep["betonung"] = {"geplant": True, "wer": res["wer"].get("name"), "modell": res["wer"].get("model"), "cost_usd": res["cost_usd"]}
+            library.store(ep)
+            job.say("Betonung geplant." + (f" Kosten rund {res['cost_usd']:.2f} US-Dollar.".replace(".", ",", 1) if res["cost_usd"] else ""))
+        job.set("betonung", 1.0)
 
     if settings.get("tts_engine") == "mock":
         job.say("Hinweis: Die Stimmen sind SIMULIERT (Testtöne). Unter System auf Qwen3-TTS umstellen.")

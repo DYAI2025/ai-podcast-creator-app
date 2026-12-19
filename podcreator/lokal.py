@@ -47,7 +47,14 @@ def bausteine_da() -> bool:
 def zustand(settings: dict) -> dict:
     moeglich = sys.platform == "darwin" and platform.machine() == "arm64"
     bausteine, modell = bausteine_da(), modell_da(settings["tts_model_clone"])
-    vorlagen = all((config.VOICES_DIR / f"{h['local_voice']}.wav").exists() for h in settings["hosts"].values())
+    def vorlage_da(name: str) -> bool:
+        if str(name).startswith("eigen:"):
+            from .stimmen import lokale_vorlage
+
+            return lokale_vorlage(name) is not None
+        return (config.VOICES_DIR / f"{name}.wav").exists()
+
+    vorlagen = all(vorlage_da(h["local_voice"]) for h in settings["hosts"].values())
     fehlt = (0 if bausteine else BAUSTEINE_GB) + (0 if modell else MODELL_GB)
     return {
         "moeglich": moeglich,  # nur Macs mit Apple-Chip
@@ -55,7 +62,22 @@ def zustand(settings: dict) -> dict:
         "modell": modell,
         "bereit": moeglich and bausteine and modell and vorlagen,
         "download_gb": round(fehlt, 1),
+        # Stimmen entwerfen braucht ein eigenes Modell (VoiceDesign)
+        "entwurf": moeglich and bausteine and modell_da(_design_modell()),
+        "entwurf_download_gb": round((0 if bausteine else BAUSTEINE_GB) + (0 if modell_da(_design_modell()) else _design_gb()), 1),
     }
+
+
+def _design_modell() -> str:
+    from .stimmen import DESIGN_MODELL
+
+    return DESIGN_MODELL
+
+
+def _design_gb() -> float:
+    from .stimmen import DESIGN_MODELL_GB
+
+    return DESIGN_MODELL_GB
 
 
 def _uv() -> str | None:
@@ -88,28 +110,43 @@ def richte_ein(settings: dict, say: Callable[[str], None], progress: Callable[[s
 
     if not z["bausteine"]:
         progress("bausteine", 0.05)
-        uv = _uv()
-        befehl = [uv, "pip", "install", "--python", sys.executable, BAUSTEINE] if uv else [sys.executable, "-m", "pip", "install", BAUSTEINE]
-        say("Bausteine für die lokalen Stimmen werden geladen (rund 500 MB).")
-        r = _lauf(befehl, cancelled, lambda: None)
-        if r.returncode != 0:
-            raise LokalError("Die Bausteine ließen sich nicht laden: " + (r.stderr or r.stdout or "").strip()[-300:])
-        importlib.invalidate_caches()
-        if not bausteine_da():
-            raise LokalError("Die Bausteine wurden geladen, sind aber nicht auffindbar. Bitte die App neu starten.")
+        lade_bausteine(say, cancelled)
     progress("bausteine", 1.0)
 
-    model_id = settings["tts_model_clone"]
-    if not modell_da(model_id):
-        say(f"Sprachmodell {model_id} wird von Hugging Face geladen (rund 2,9 GB).")
-        ordner = _modell_ordner(model_id)
-        code = "import sys; from huggingface_hub import snapshot_download; snapshot_download(repo_id=sys.argv[1])"
-        umgebung = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
-        r = _lauf([sys.executable, "-c", code, model_id], cancelled, lambda: progress("modell", min(0.99, _groesse(ordner) / (MODELL_GB * 1e9))), umgebung)
-        if r.returncode != 0 or not modell_da(model_id):
-            raise LokalError("Das Sprachmodell ließ sich nicht laden: " + (r.stderr or "").strip()[-300:])
+    lade_modell(settings["tts_model_clone"], MODELL_GB, say, lambda f: progress("modell", f), cancelled)
     progress("modell", 1.0)
     say("Lokale Stimmen sind eingerichtet.")
+
+
+def lade_bausteine(say: Callable[[str], None], cancelled: Callable[[], bool]) -> None:
+    """Installiert mlx-audio in die Python-Umgebung der App."""
+    if bausteine_da():
+        return
+    uv = _uv()
+    befehl = [uv, "pip", "install", "--python", sys.executable, BAUSTEINE] if uv else [sys.executable, "-m", "pip", "install", BAUSTEINE]
+    say("Bausteine für die lokalen Stimmen werden geladen (rund 500 MB).")
+    r = _lauf(befehl, cancelled, lambda: None)
+    if r.returncode != 0:
+        raise LokalError("Die Bausteine ließen sich nicht laden: " + (r.stderr or r.stdout or "").strip()[-300:])
+    importlib.invalidate_caches()
+    if not bausteine_da():
+        raise LokalError("Die Bausteine wurden geladen, sind aber nicht auffindbar. Bitte die App neu starten.")
+
+
+def lade_modell(model_id: str, gb: float, say: Callable[[str], None], progress: Callable[[float], None], cancelled: Callable[[], bool]) -> None:
+    """Lädt ein Sprachmodell von Hugging Face in den gemeinsamen Cache, falls es dort noch fehlt."""
+    if modell_da(model_id):
+        return
+    frei = shutil.disk_usage(_hub().parent if _hub().parent.exists() else Path.home()).free / 1e9
+    if frei < gb + 2:
+        raise LokalError(f"Zu wenig Platz: Gebraucht werden rund {gb + 2:.0f} GB, frei sind {frei:.0f} GB.".replace(".", ","))
+    say(f"Sprachmodell {model_id} wird von Hugging Face geladen (rund {str(gb).replace('.', ',')} GB).")
+    ordner = _modell_ordner(model_id)
+    code = "import sys; from huggingface_hub import snapshot_download; snapshot_download(repo_id=sys.argv[1])"
+    umgebung = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    r = _lauf([sys.executable, "-c", code, model_id], cancelled, lambda: progress(min(0.99, _groesse(ordner) / (gb * 1e9))), umgebung)
+    if r.returncode != 0 or not modell_da(model_id):
+        raise LokalError("Das Sprachmodell ließ sich nicht laden: " + (r.stderr or "").strip()[-300:])
 
 
 class Abgebrochen(Exception):

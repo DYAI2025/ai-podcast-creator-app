@@ -15,6 +15,8 @@ const S = {
   job: null, jobTimer: null, resultId: null,
   ep: null, tab: 'skript', mehr: false,
   voices: null, probe: {}, pruef: {},
+  // Stimmen-Werkstatt
+  werk: { daten: null, analyse: null, klon: { name: '', wortlaut: '', geschlecht: '', einwilligung: false }, entwurf: { beschreibung: '', anzahl: 2, geschlecht: '' }, entwuerfe: [], variante: null },
 };
 
 const HOSTS = { MARA: 'Mara', JONAS: 'Jonas', LESER: 'Vorgelesen' };
@@ -91,6 +93,7 @@ function zeige(view) {
   zeichne();
   $('#view').scrollTop = 0;
   if (view === 'system' || view === 'generator') ladeStatus();
+  if (view === 'stimmen') ladeWerk();
 }
 
 function zeichneLampen() {
@@ -147,6 +150,19 @@ function vKontext() {
     <div class="reihe" style="margin-top:16px">
       <button class="knopf knopf--haupt" data-act="zum-generator">${n ? `Mit ${n} ${n === 1 ? 'Kontext' : 'Kontexten'} weiter` : 'Weiter zum Generator'}</button>
     </div>`;
+}
+
+async function pruefeAufnahme(datei) {
+  if (!datei) return;
+  const fd = new FormData();
+  fd.append('datei', datei);
+  sag('Aufnahme wird gemessen …');
+  try {
+    S.werk.analyse = await api('/api/stimmen/pruefen', { method: 'POST', body: fd });
+    if (!S.werk.klon.name) S.werk.klon.name = datei.name.replace(/\.[^.]+$/, '').slice(0, 40);
+    sag(S.werk.analyse.probleme.length ? 'Die Aufnahme passt so noch nicht.' : 'Aufnahme gemessen.', !!S.werk.analyse.probleme.length);
+  } catch (e) { S.werk.analyse = null; fehler(e); }
+  zeichne();
 }
 
 async function ladeDateien(files) {
@@ -211,11 +227,142 @@ function vGenerator() {
     <div id="lauf">${vLauf()}</div>`;
 }
 
+// Eigene Stimmen aus der Werkstatt als Optionen einer Auswahlliste, nur die, die dort nutzbar sind
+function eigeneOptionen(wo, gewaehlt) {
+  const liste = ((S.voices && S.voices.eigene) || []).filter((e) => e[wo]);
+  if (!liste.length) return '';
+  return `<optgroup label="Eigene Stimmen">${liste.map((e) => `<option value="${e.key}" ${gewaehlt === e.key ? 'selected' : ''}>${esc(e.label)}</option>`).join('')}</optgroup>`;
+}
+
+// ---------- Ansicht: Stimmen-Werkstatt ----------
+async function ladeWerk() {
+  try {
+    const [d, v] = await Promise.all([api('/api/stimmen'), api('/api/voices')]);
+    S.werk.daten = d; S.voices = v;
+    if (!S.werk.klon.wortlaut) S.werk.klon.wortlaut = d.lesetext;
+  } catch (e) { fehler(e); }
+  if (S.view === 'stimmen') zeichne();
+}
+
+function werkLaeuft() { return S.job && ['wartet', 'laeuft'].includes(S.job.status); }
+
+function vWerkLauf() {
+  const j = S.job;
+  if (!j || !(WERKSTATT.includes(j.kind) || (j.kind === 'stimmprobe' && j.params.stimme))) return '';
+  const aktiv = ['wartet', 'laeuft'].includes(j.status);
+  if (!aktiv && j.kind === 'stimmprobe') return '';
+  const was = j.kind === 'stimmprobe' ? 'Hörprobe' : j.stage_label || 'Auftrag';
+  const letzte = j.log.length ? j.log[j.log.length - 1].msg : '';
+  const kopf = { wartet: 'wartet', laeuft: 'läuft', fertig: 'fertig', fehler: 'fehlgeschlagen', abgebrochen: 'abgebrochen' }[j.status];
+  return `<div class="lauf"><h3>${esc(was)}: ${kopf}</h3>
+    ${aktiv && j.kind !== 'stimmprobe' ? `<div class="balken" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(j.progress * 100)}"><i style="width:${Math.round(j.progress * 100)}%"></i></div>` : ''}
+    <div class="reihe klein"><span class="leise">${aktiv ? `läuft seit ${dauer(j.elapsed_s)}. ` : ''}${esc(j.status === 'fehler' ? j.error : letzte)}</span>
+      ${aktiv && j.kind !== 'stimmprobe' ? '<button class="knopf knopf--klein knopf--still" data-act="abbrechen-werk">Abbrechen</button>' : ''}</div></div>`;
+}
+
+function zeichneWerkLauf() { const b = $('#werk-lauf'); if (S.view === 'stimmen' && b) b.innerHTML = vWerkLauf(); }
+
+function vStimmen() {
+  const d = S.werk.daten;
+  if (!d) return '<div class="kopf"><h2>Stimmen-Werkstatt</h2><p>Wird geladen …</p></div>';
+  const st = S.status || {};
+  const engine = st.tts ? st.tts.engine : 'dashscope';
+  const besetzt = werkLaeuft();
+  const zust = (e) => e.cloud ? 'Cloud: bereit' : e.cloud_fehler ? `Cloud: ${e.cloud_fehler}` : d.cloud_moeglich ? 'Cloud: noch nicht angelegt' : 'Cloud: Schlüssel fehlt';
+  const v = S.werk.variante;
+  const liste = d.eigene.length ? `<ul class="liste">${d.eigene.map((e) => `
+    <li>
+      <span class="liste__titel">${esc(e.name)}</span>
+      <div class="liste__daten"><span class="marke">${e.art === 'klon' ? 'GEKLONT' : 'ENTWORFEN'}</span>${esc(zust(e))}, lokal ${e.lokal ? 'nutzbar' : 'nicht nutzbar (Wortlaut fehlt)'}, Vorlage ${String(e.dauer_s || 0).replace('.', ',')} s${e.herkunft ? `<br>${esc(e.herkunft)}` : ''}${e.beschreibung ? `<br>Beschreibung: ${esc(e.beschreibung)}` : ''}</div>
+      <div class="liste__knoepfe">
+        <button class="knopf knopf--klein" data-act="werk-vorlage" data-id="${e.kennung}">Vorlage hören</button>
+        <button class="knopf knopf--klein" data-act="werk-hoerprobe" data-id="${e.kennung}" ${besetzt || (engine === 'dashscope' && !e.cloud) || (engine === 'mlx_clone' && !e.lokal) ? 'disabled' : ''}>Hörprobe ${engine === 'dashscope' ? 'aus der Cloud' : engine === 'mlx_clone' ? 'lokal' : '(Testtöne)'}</button>
+        ${!e.cloud && d.cloud_moeglich ? `<button class="knopf knopf--klein" data-act="werk-cloud" data-id="${e.kennung}" ${besetzt ? 'disabled' : ''}>In der Cloud anlegen</button>` : ''}
+        <button class="knopf knopf--klein knopf--still" data-act="werk-variante" data-id="${e.kennung}">Variante</button>
+        <button class="knopf knopf--klein knopf--still" data-act="werk-loeschen" data-id="${e.kennung}" ${besetzt ? 'disabled' : ''}>Löschen</button>
+      </div>
+      ${v && v.kennung === e.kennung ? `<div class="variante">
+        <p class="klein">Eine Variante ist eine neue Stimme aus derselben Vorlage, nur tiefer oder höher, dunkler oder heller. Das Tempo bleibt.</p>
+        <div class="zweispaltig">
+          <label class="feld"><span>Tonhöhe</span><select data-werk-variante="halbtoene">${[[-3, '3 Halbtöne tiefer'], [-2, '2 Halbtöne tiefer'], [-1, '1 Halbton tiefer'], [0, 'gleich'], [1, '1 Halbton höher'], [2, '2 Halbtöne höher'], [3, '3 Halbtöne höher']].map(([w, t]) => `<option value="${w}" ${+v.halbtoene === w ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+          <label class="feld"><span>Klang</span><select data-werk-variante="klang">${[['', 'gleich'], ['dunkler', 'dunkler, weniger Höhen'], ['heller', 'heller, mehr Höhen']].map(([w, t]) => `<option value="${w}" ${v.klang === w ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        </div>
+        <div class="reihe"><button class="knopf" data-act="werk-variante-anlegen" data-id="${e.kennung}" ${besetzt ? 'disabled' : ''}>Variante anlegen</button><button class="knopf knopf--still" data-act="werk-variante-zu">Schließen</button></div>
+      </div>` : ''}
+    </li>`).join('')}</ul>` : '<div class="leer">Noch keine eigene Stimme. Entwirf eine aus einer Beschreibung oder klone eine aus einer Aufnahme.</div>';
+
+  // Klonen
+  const a = S.werk.analyse, k = S.werk.klon;
+  const analyse = a ? `<div class="lauf">
+      <h3>Aufnahme gemessen</h3>
+      <p class="klein">Länge ${String(a.dauer_s).replace('.', ',')} s, Abtastrate ${a.abtastrate ? zahl(a.abtastrate) + ' Hz' : 'unbekannt'}, ${a.kanaele === 1 ? 'mono' : a.kanaele === 2 ? 'stereo (nur der erste Kanal zählt)' : 'Kanäle unbekannt'}, ${String(a.groesse_mb).replace('.', ',')} MB.</p>
+      ${a.probleme.map((x) => `<p><span class="marke marke--voll">GEHT SO NICHT</span>${esc(x)}</p>`).join('')}
+      ${a.hinweise.map((x) => `<p class="klein"><span class="marke">HINWEIS</span>${esc(x)}</p>`).join('')}
+      ${a.probleme.length ? '' : `
+        <div class="zweispaltig">
+          <label class="feld"><span>Name der Stimme</span><input type="text" id="klon-name" maxlength="40" value="${esc(k.name)}" placeholder="z. B. Meine Erzählstimme"></label>
+          <label class="feld"><span>Frauen- oder Männerstimme (für die Auswahllisten)</span><select id="klon-geschlecht">${[['', 'keine Angabe'], ['f', 'Frauenstimme'], ['m', 'Männerstimme']].map(([w, t]) => `<option value="${w}" ${k.geschlecht === w ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        </div>
+        <label class="feld"><span>Was in der Aufnahme gesagt wird (nur für die lokale Nutzung nötig; ändern, falls du etwas anderes gesagt hast)</span><textarea id="klon-wortlaut" rows="3">${esc(k.wortlaut)}</textarea></label>
+        <label class="haken"><input type="checkbox" class="kreuz" id="klon-einwilligung" ${k.einwilligung ? 'checked' : ''}><span>Das ist meine eigene Stimme, oder die Person, die spricht, ist einverstanden, dass ihre Stimme hier nachgebildet wird.</span></label>
+        <div class="reihe"><button class="knopf knopf--haupt" data-act="werk-klonen" ${besetzt || !k.einwilligung ? 'disabled' : ''}>Stimme klonen</button>
+          <span class="leise klein">${d.cloud_moeglich ? 'Die Aufnahme geht an Alibaba Cloud in Singapur; dort entsteht die Stimme in rund 15 Sekunden.' : 'Ohne Alibaba-Schlüssel wird die Stimme nur für die lokale Nutzung angelegt.'}</span></div>`}
+    </div>` : '';
+
+  // Entwerfen
+  const z = d.lokal || {};
+  const ew = S.werk.entwurf;
+  const dauerSchaetzung = Math.round(1.5 + ew.anzahl * (12 * ((st.rtf && st.rtf.lokal) || 5)) / 60);
+  const entwerfen = !z.moeglich ? '<p>Entwerfen läuft nur auf Macs mit Apple-Chip.</p>'
+    : !z.entwurf ? `<p>Zum Entwerfen braucht die App einmal das Entwurfsmodell Qwen3-TTS VoiceDesign, rund ${String(z.entwurf_download_gb).replace('.', ',')} GB. Es läuft auf diesem Mac; die Beschreibung verlässt den Rechner nicht.</p>
+        <div class="reihe"><button class="knopf" data-act="werk-modell" ${besetzt ? 'disabled' : ''}>Entwurfsmodell laden (rund ${String(z.entwurf_download_gb).replace('.', ',')} GB)</button></div>`
+    : `<label class="feld"><span>Beschreibung der Stimme</span><textarea id="entwurf-beschreibung" rows="4" placeholder="Wer spricht, wie alt, wie tief, wie schnell, welcher Klang, welche Haltung, wofür?">${esc(ew.beschreibung)}</textarea></label>
+      <p class="leise klein">Hilfreich sind konkrete Angaben: Geschlecht und Alter, Tonhöhe (tief, mittel, hoch), Tempo, Klangfarbe (warm, rau, hell, behaucht), Haltung (ruhig, freundlich, sachlich) und wofür die Stimme gedacht ist. Keine echten Personen nachahmen. Beispiele zum Übernehmen:</p>
+      <div class="reihe">${[
+        'Ruhige, warme Männerstimme um die 45, tief, leicht rau, langsames Erzähltempo, freundlich und vertrauenswürdig, für Hörbücher am Abend.',
+        'Klare, helle Frauenstimme um die 30, mittlere Tonhöhe, zügig, aber nicht gehetzt, sachlich und zugewandt, für Erklärtexte und Nachrichten.',
+        'Weiche, leise Frauenstimme um die 50, eher tief, sehr langsam, mit viel Atem und langen Pausen, beruhigend, zum Einschlafen.',
+      ].map((t, i) => `<button class="knopf knopf--klein knopf--still" data-act="werk-beispiel" data-id="${i}" data-text="${esc(t)}">Beispiel ${i + 1}</button>`).join('')}</div>
+      <div class="zweispaltig">
+        <fieldset><legend>Wie viele Entwürfe?</legend><div class="dauer">${[1, 2, 3].map((n) => `<label><input type="radio" class="kreuz" name="entwurf-anzahl" value="${n}" ${ew.anzahl === n ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></fieldset>
+        <label class="feld"><span>Frauen- oder Männerstimme (für die Auswahllisten)</span><select id="entwurf-geschlecht">${[['', 'keine Angabe'], ['f', 'Frauenstimme'], ['m', 'Männerstimme']].map(([w, t]) => `<option value="${w}" ${ew.geschlecht === w ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      </div>
+      <div class="reihe"><button class="knopf knopf--haupt" data-act="werk-entwerfen" ${besetzt ? 'disabled' : ''}>Entwürfe erzeugen</button><span class="leise klein">Lokal auf diesem Mac, etwa ${dauerSchaetzung} Minuten.</span></div>
+      ${S.werk.entwuerfe.length ? `<ul class="liste">${S.werk.entwuerfe.map((x, i) => `<li>
+        <span class="liste__titel">Entwurf ${i + 1}</span>
+        <div class="liste__knoepfe"><button class="knopf knopf--klein" data-act="werk-entwurf-hoeren" data-id="${esc(x.datei)}">Anhören</button></div>
+        <div class="reihe reihe--feld"><input type="text" maxlength="40" data-entwurf-name="${i}" value="${esc(x.name)}" placeholder="Name, unter dem die Stimme gespeichert wird" aria-label="Name für Entwurf ${i + 1}">
+          <button class="knopf" data-act="werk-uebernehmen" data-id="${i}" ${besetzt ? 'disabled' : ''}>Übernehmen</button></div>
+      </li>`).join('')}</ul><p class="leise klein">Entwürfe, die du nicht übernimmst, löscht die App nach einem Tag.</p>` : ''}`;
+
+  return `
+    <div class="kopf"><h2>Stimmen-Werkstatt</h2>
+      <p>Eigene Stimmen entwerfen oder aus einer Aufnahme klonen. Sie stehen danach beim Vorlesen und in den Einstellungen für Mara und Jonas zur Wahl.</p></div>
+    <div id="werk-lauf">${vWerkLauf()}</div>
+    <h3>Eigene Stimmen</h3>
+    ${liste}
+    <h3>Stimme klonen</h3>
+    <p>Aus einer Aufnahme entsteht eine Stimme, die sehr nah am Original klingt. So gelingt die Aufnahme:</p>
+    <ul class="klein">
+      <li>WAV, MP3 oder M4A, höchstens 10 MB</li>
+      <li>10 bis 20 Sekunden Sprechen; mindestens 5, höchstens 60. Längere Aufnahmen kürzt die App auf die ersten 20 Sekunden.</li>
+      <li>Eine einzige Person, ganze Sätze in normalem Tempo, Pausen kürzer als 2 Sekunden</li>
+      <li>Keine Musik, kein Hall, keine Geräusche: ein kleiner, ruhiger Raum, etwa 10 Zentimeter vom Mikrofon</li>
+      <li>Abtastrate mindestens 16.000 Hz, besser 24.000 Hz oder mehr. Sprachmemos und QuickTime Player (Ablage, Neue Audioaufnahme) schaffen das.</li>
+    </ul>
+    <details class="klappe"><summary>Text zum Vorlesen beim Aufnehmen</summary><p style="margin-top:10px">${esc(d.lesetext)}</p></details>
+    <div class="reihe"><button class="knopf" data-act="werk-datei" ${besetzt ? 'disabled' : ''}>Aufnahme auswählen</button><input type="file" id="klon-datei" accept=".wav,.mp3,.m4a,audio/*" hidden></div>
+    ${analyse}
+    <h3>Stimme entwerfen</h3>
+    <p>Aus einer Beschreibung entsteht eine neue Stimme, die es so nicht gibt. Du hörst dir die Entwürfe an und übernimmst den passenden; danach legt die App ihn auch in der Cloud an.</p>
+    ${entwerfen}`;
+}
+
 // ---------- Ansicht: Vorlesen (Teil des Generators) ----------
 function lesenStand() {
   if (!S.lesen) {
     const v = (S.settings && S.settings.vorlesen) || {};
-    S.lesen = { titel: '', text: '', cloud_voice: v.cloud_voice || 'xunanchuan', local_voice: v.local_voice || 'jonas', cloud_rate: +(v.cloud_rate || 1), stil: v.stil || '' };
+    S.lesen = { titel: '', text: '', cloud_voice: v.cloud_voice || 'xunanchuan', local_voice: v.local_voice || 'jonas', cloud_rate: +(v.cloud_rate || 1), stil: v.stil || '', betonung: false };
   }
   return S.lesen;
 }
@@ -237,15 +384,17 @@ function vLesen() {
   const cloud = engine !== 'mlx_clone'; // Testtöne zeigen dieselbe Auswahl wie die Cloud
   const ohneRegie = (vo.ohne_regie || []).includes(l.cloud_voice);
   const opt = (liste) => liste.map(([v, t]) => `<option value="${v}" ${l.cloud_voice === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const eigene = eigeneOptionen('cloud', l.cloud_voice);
   const stimme = cloud
     ? `<div class="zweispaltig">
-        <label class="feld"><span>Stimme</span><select data-lesen="cloud_voice"><optgroup label="Frauenstimmen">${opt(vo.f)}</optgroup><optgroup label="Männerstimmen">${opt(vo.m)}</optgroup></select></label>
+        <label class="feld"><span>Stimme</span><select data-lesen="cloud_voice"><optgroup label="Frauenstimmen">${opt(vo.f)}</optgroup><optgroup label="Männerstimmen">${opt(vo.m)}</optgroup>${eigene}</select></label>
         <label class="feld"><span>Sprechtempo</span><select data-lesen="cloud_rate">${TEMPI.map(([v, t]) => `<option value="${v}" ${+l.cloud_rate === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       </div>
       <label class="feld"><span>Vortragsart, freiwillig: Tonlage, Haltung, Tempo, was betont werden soll</span>
         <input type="text" id="lesen-stil" maxlength="200" value="${esc(l.stil)}" placeholder="z. B. ruhig und warm wie ein Hörbuch am Abend, Fragen deutlich anheben" ${ohneRegie ? 'disabled' : ''}></label>
-      <p class="leise klein">${ohneRegie ? 'Diese Stimme nimmt keine Vortragsart an; sie liest so, wie der Text es vorgibt.' : `Gilt für den ganzen Text, höchstens 200 Zeichen. Leer gelassen liest die Stimme natürlich und unaufgeregt. Die Betonung im Einzelnen leitet die Stimme aus dem Text ab: aus Satzbau, Komma, Punkt, Frage- und Ausrufezeichen.`}</p>`
-    : `<label class="feld"><span>Stimme auf diesem Rechner</span><select data-lesen="local_voice">${[['mara', 'Mara'], ['jonas', 'Jonas']].map(([v, t]) => `<option value="${v}" ${l.local_voice === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <p class="leise klein">${ohneRegie ? 'Diese Stimme nimmt keine Vortragsart an; sie liest so, wie der Text es vorgibt.' : `Gilt für den ganzen Text, höchstens 200 Zeichen. Leer gelassen liest die Stimme natürlich und unaufgeregt. Die Betonung im Einzelnen leitet die Stimme aus dem Text ab: aus Satzbau, Komma, Punkt, Frage- und Ausrufezeichen.`}</p>
+      ${ohneRegie ? '' : `<label class="haken"><input type="checkbox" class="kreuz" data-lesen-haken="betonung" ${l.betonung ? 'checked' : ''}><span>Betonung je Abschnitt vom Sprachmodell planen lassen (${esc((st && st.llm.name) || 'Sprachmodell')}). Es liest den Text vorher und gibt jedem Abschnitt eine kurze Sprechanweisung; der Wortlaut bleibt gleich. Dauert länger und kann gekünstelt klingen.</span></label>`}`
+    : `<label class="feld"><span>Stimme auf diesem Rechner</span><select data-lesen="local_voice">${[['mara', 'Mara'], ['jonas', 'Jonas']].map(([v, t]) => `<option value="${v}" ${l.local_voice === v ? 'selected' : ''}>${t}</option>`).join('')}${eigeneOptionen('lokal', l.local_voice)}</select></label>
       <p class="leise klein">Die lokalen Stimmen nehmen weder Tempo noch Vortragsart an.</p>`;
   return `
     <div class="kopf"><h2>Text vorlesen lassen</h2>
@@ -269,9 +418,9 @@ function vLauf() {
   const j = S.job;
   if (!j || nebenbei(j)) return S.resultId ? vErgebnis() : '';
   const aktiv = ['wartet', 'laeuft'].includes(j.status);
-  const idx = STUFEN.findIndex(([k]) => k === j.stage);
-  const stufen = (j.kind === 'generieren' ? STUFEN : STUFEN.slice(4)).map(([k, label]) => {
-    const i = STUFEN.findIndex(([x]) => x === k);
+  const liste = j.kind === 'generieren' ? STUFEN : j.kind === 'vorlesen' && j.params.betonung ? [['betonung', 'Betonung planen'], ...STUFEN.slice(4)] : STUFEN.slice(4);
+  const idx = liste.findIndex(([k]) => k === j.stage);
+  const stufen = liste.map(([k, label], i) => {
     const cls = j.status === 'fertig' || i < idx ? 'ist-fertig' : i === idx && aktiv ? 'ist-aktiv' : '';
     return `<li class="${cls}">${label}</li>`;
   }).join('');
@@ -325,7 +474,8 @@ function aktualisiereLauf() {
 }
 
 // Aufträge, die keine Sendung erzeugen
-const nebenbei = (j) => j.kind === 'stimmprobe' || j.kind === 'lokal';
+const WERKSTATT = ['stimme_entwerfen', 'stimme_cloud', 'design_modell'];
+const nebenbei = (j) => j.kind === 'stimmprobe' || j.kind === 'lokal' || WERKSTATT.includes(j.kind);
 
 function beobachte(job) {
   S.job = job;
@@ -337,12 +487,19 @@ function beobachte(job) {
       clearInterval(S.jobTimer);
       await auftragZuEnde(S.job);
     }
-    if (S.job.kind === 'stimmprobe') zeichneProbe(); else if (S.job.kind === 'lokal') zeichneLokal(); else aktualisiereLauf();
+    if (S.job.kind === 'stimmprobe') { zeichneProbe(); zeichneWerkLauf(); } else if (S.job.kind === 'lokal') zeichneLokal(); else if (WERKSTATT.includes(S.job.kind)) zeichneWerkLauf(); else aktualisiereLauf();
   }, 1500);
 }
 
 async function auftragZuEnde(j) {
   await ladeStatus();
+  if (WERKSTATT.includes(j.kind)) {
+    if (j.kind === 'stimme_entwerfen' && j.result && j.result.entwuerfe) S.werk.entwuerfe = j.result.entwuerfe.map((n) => ({ datei: n, name: '' }));
+    if (j.status === 'fertig') sag({ stimme_entwerfen: 'Entwürfe fertig. Hör sie dir an und übernimm den, der passt.', stimme_cloud: 'Die Stimme ist in der Cloud angelegt.', design_modell: 'Das Entwurfsmodell ist geladen.' }[j.kind]);
+    else if (j.status === 'fehler') sag(j.error, true);
+    await ladeWerk();
+    return;
+  }
   if (j.kind === 'lokal') {
     if (j.status === 'fertig') sag('Lokale Stimmen sind eingerichtet. Du kannst sie jetzt im Generator wählen.');
     else if (j.status === 'fehler') sag(j.error, true);
@@ -542,7 +699,7 @@ function vSystem() {
   const host = (key, sex) => `
     <div>
       ${cloud ? `<label class="feld"><span>${HOSTS[key]}</span>
-        <select data-stimme="${key}" data-feld="cloud_voice">${vo[sex].map(([v, l]) => `<option value="${v}" ${se.hosts[key].cloud_voice === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <select data-stimme="${key}" data-feld="cloud_voice">${vo[sex].map(([v, l]) => `<option value="${v}" ${se.hosts[key].cloud_voice === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}${eigeneOptionen('cloud', se.hosts[key].cloud_voice)}</select></label>
       <label class="feld"><span>Sprechtempo</span>
         <select data-stimme="${key}" data-feld="cloud_rate">${TEMPI.map(([v, l]) => `<option value="${v}" ${+se.hosts[key].cloud_rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       ${probe(key)}
@@ -634,7 +791,7 @@ async function stelleEin(aenderung, text) {
 
 // ---------- Zeichnen und Ereignisse ----------
 function zeichne() {
-  const v = { kontext: vKontext, generator: vGenerator, archiv: vArchiv, player: vPlayer, system: vSystem }[S.view];
+  const v = { kontext: vKontext, generator: vGenerator, archiv: vArchiv, player: vPlayer, system: vSystem, stimmen: vStimmen }[S.view];
   $('#view').innerHTML = v();
   if (S.view === 'player') { letzteZeile = -2; takt(); }
   if (S.view === 'generator') { const p = $('#protokoll'); if (p) p.scrollTop = p.scrollHeight; }
@@ -665,7 +822,8 @@ const AKTION = {
     if (!l.text.trim()) { sag('Füge zuerst den Text ein, der vorgelesen werden soll.', true); $('#lesen-text').focus(); return; }
     try {
       S.resultId = null;
-      const job = await api('/api/vorlesen', { json: { titel: l.titel, text: l.text, cloud_voice: l.cloud_voice, local_voice: l.local_voice, cloud_rate: l.cloud_rate, stil: l.stil } });
+      const cloud = !S.status || S.status.tts.engine !== 'mlx_clone';
+      const job = await api('/api/vorlesen', { json: { titel: l.titel, text: l.text, cloud_voice: l.cloud_voice, local_voice: l.local_voice, cloud_rate: l.cloud_rate, stil: l.stil, betonung: cloud && !!l.betonung && !((S.voices || {}).ohne_regie || []).includes(l.cloud_voice) } });
       S.resultId = job.result && job.result.episode_id;
       await ladePodcasts();
       beobachte(job);
@@ -673,6 +831,55 @@ const AKTION = {
       $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) { fehler(e); }
   },
+  'werk-datei': () => $('#klon-datei').click(),
+  'werk-vorlage': (id) => { const a = $('#probe'); a.src = `/api/stimmen/${id}/vorlage?v=${Date.now()}`; a.play().catch(() => {}); },
+  'werk-entwurf-hoeren': (name) => { const a = $('#probe'); a.src = `/api/stimmen/entwurf/${name}`; a.play().catch(() => {}); },
+  'werk-hoerprobe': async (id) => { try { beobachte(await api(`/api/stimmen/${id}/hoerprobe`, { method: 'POST' })); zeichneWerkLauf(); } catch (e) { fehler(e); } },
+  'werk-cloud': async (id) => { try { beobachte(await api(`/api/stimmen/${id}/cloud`, { method: 'POST' })); zeichne(); } catch (e) { fehler(e); } },
+  'werk-variante': (id) => { S.werk.variante = S.werk.variante && S.werk.variante.kennung === id ? null : { kennung: id, halbtoene: -1, klang: '' }; zeichne(); },
+  'werk-variante-zu': () => { S.werk.variante = null; zeichne(); },
+  'werk-variante-anlegen': async (id) => {
+    const v = S.werk.variante;
+    try {
+      const r = await api(`/api/stimmen/${id}/variante`, { json: { halbtoene: +v.halbtoene, klang: v.klang } });
+      S.werk.variante = null;
+      sag(`Variante angelegt: ${r.stimme.name}`);
+      if (r.auftrag) beobachte(r.auftrag);
+      await ladeWerk();
+    } catch (e) { fehler(e); }
+  },
+  'werk-loeschen': async (id) => {
+    const e = (S.werk.daten.eigene || []).find((x) => x.kennung === id);
+    if (!(await frage('Stimme löschen?', `„${e ? e.name : ''}“ wird hier und in der Cloud gelöscht. Wo sie eingestellt war, gilt wieder die Voreinstellung. Fertige Sendungen bleiben, wie sie sind.`, [{ label: 'Behalten', wert: false }, { label: 'Löschen', wert: true, haupt: true }]))) return;
+    try { const r = await api(`/api/stimmen/${id}`, { method: 'DELETE' }); sag(r.hinweise.length ? r.hinweise.join(' ') : 'Stimme gelöscht.', !!r.hinweise.length); await ladeWerk(); S.lesen = null; } catch (err) { fehler(err); }
+  },
+  'werk-klonen': async () => {
+    const k = S.werk.klon, a = S.werk.analyse;
+    try {
+      const r = await api('/api/stimmen/klonen', { json: { marke: a.marke, name: k.name, einwilligung: k.einwilligung, wortlaut: k.wortlaut, geschlecht: k.geschlecht } });
+      S.werk.analyse = null; S.werk.klon = { name: '', wortlaut: S.werk.daten.lesetext, geschlecht: '', einwilligung: false };
+      sag(`Stimme angelegt: ${r.stimme.name}`);
+      if (r.auftrag) beobachte(r.auftrag);
+      await ladeWerk();
+    } catch (e) { fehler(e); }
+  },
+  'werk-modell': async () => { try { beobachte(await api('/api/stimmen/entwurfsmodell', { method: 'POST' })); zeichne(); } catch (e) { fehler(e); } },
+  'werk-beispiel': (_, e, el) => { S.werk.entwurf.beschreibung = el.dataset.text; zeichne(); },
+  'werk-entwerfen': async () => {
+    const ew = S.werk.entwurf;
+    try { S.werk.entwuerfe = []; beobachte(await api('/api/stimmen/entwerfen', { json: { beschreibung: ew.beschreibung, anzahl: ew.anzahl } })); zeichne(); } catch (e) { fehler(e); }
+  },
+  'werk-uebernehmen': async (i) => {
+    const x = S.werk.entwuerfe[+i], ew = S.werk.entwurf;
+    try {
+      const r = await api('/api/stimmen/uebernehmen', { json: { entwurf: x.datei, name: x.name, beschreibung: ew.beschreibung, geschlecht: ew.geschlecht } });
+      S.werk.entwuerfe.splice(+i, 1);
+      sag(`Stimme angelegt: ${r.stimme.name}`);
+      if (r.auftrag) beobachte(r.auftrag);
+      await ladeWerk();
+    } catch (e) { fehler(e); }
+  },
+  'abbrechen-werk': async () => { try { await api(`/api/jobs/${S.job.id}/cancel`, { method: 'POST' }); } catch (e) { fehler(e); } },
   abbrechen: async () => {
     if (!S.job) return;
     if (!(await frage('Auftrag abbrechen?', 'Schon gesprochene Zeilen bleiben erhalten. Ein fertiges Skript findest du als Entwurf im Archiv und kannst es später vertonen.', [{ label: 'Weiterlaufen lassen', wert: false }, { label: 'Abbrechen', wert: true, haupt: true }]))) return;
@@ -740,6 +947,7 @@ document.addEventListener('change', (e) => {
   if (t.dataset.wahl) { if (t.checked) S.selected.add(t.dataset.wahl); else S.selected.delete(t.dataset.wahl); zeichne(); }
   else if (t.name === 'format') S.gen.format = t.value;
   else if (t.name === 'gen-art') { S.gen.art = t.value; zeichne(); }
+  else if (t.dataset.lesenHaken) lesenStand()[t.dataset.lesenHaken] = t.checked;
   else if (t.dataset.lesen) { lesenStand()[t.dataset.lesen] = t.dataset.lesen === 'cloud_rate' ? +t.value : t.value; if (t.dataset.lesen !== 'local_voice') zeichne(); }
   else if (t.name === 'minutes') { S.gen.minutes = +t.value; $('#stimmen-wahl').innerHTML = stimmenWahl(); }
   else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value }).then(() => { if (S.gen.art === 'vorlesen') zeichne(); });
@@ -748,6 +956,12 @@ document.addEventListener('change', (e) => {
   else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
   else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { [t.dataset.feld]: t.dataset.feld === 'cloud_rate' ? +t.value : t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung so.`);
   else if (t.id === 'datei-wahl') { ladeDateien(t.files); t.value = ''; }
+  else if (t.id === 'klon-datei') { pruefeAufnahme(t.files[0]); t.value = ''; }
+  else if (t.id === 'klon-einwilligung') { S.werk.klon.einwilligung = t.checked; zeichne(); }
+  else if (t.id === 'klon-geschlecht') S.werk.klon.geschlecht = t.value;
+  else if (t.id === 'entwurf-geschlecht') S.werk.entwurf.geschlecht = t.value;
+  else if (t.name === 'entwurf-anzahl') { S.werk.entwurf.anzahl = +t.value; zeichne(); }
+  else if (t.dataset.werkVariante) S.werk.variante[t.dataset.werkVariante] = t.value;
 });
 
 document.addEventListener('input', (e) => {
@@ -756,6 +970,10 @@ document.addEventListener('input', (e) => {
   else if (id === 'lesen-text') { lesenStand().text = e.target.value; const z = $('#lesen-zahl'); if (z) z.textContent = lesenSchaetzung(); }
   else if (id === 'lesen-titel') lesenStand().titel = e.target.value;
   else if (id === 'lesen-stil') lesenStand().stil = e.target.value;
+  else if (id === 'klon-name') S.werk.klon.name = e.target.value;
+  else if (id === 'klon-wortlaut') S.werk.klon.wortlaut = e.target.value;
+  else if (id === 'entwurf-beschreibung') S.werk.entwurf.beschreibung = e.target.value;
+  else if (e.target.dataset.entwurfName !== undefined) S.werk.entwuerfe[+e.target.dataset.entwurfName].name = e.target.value;
 });
 document.addEventListener('toggle', (e) => { if (e.target.id === 'mehr') S.mehr = e.target.open; }, true);
 
@@ -787,7 +1005,7 @@ document.addEventListener('submit', async (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey || !$('#dialog').hidden) return;
-  const view = { 1: 'kontext', 2: 'generator', 3: 'archiv', 4: 'player', 5: 'system' }[e.key];
+  const view = { 1: 'kontext', 2: 'generator', 3: 'archiv', 4: 'player', 5: 'system', 6: 'stimmen' }[e.key];
   if (view) { zeige(view); return; }
   if (e.key === ' ' && S.view === 'player' && S.ep && S.ep.audio && !e.target.closest('button')) { e.preventDefault(); const a = audio(); if (a.paused) AKTION.start(); else a.pause(); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.id === 'abwurf') { e.preventDefault(); AKTION.dateien(); }
@@ -825,7 +1043,7 @@ async function hochfahren() {
   // Direktlink: …/#player=<id> öffnet eine Sendung, …/#archiv einen Bereich
   const ziel = decodeURIComponent(location.hash.slice(1));
   if (ziel.startsWith('player=')) await ladeEpisode(ziel.slice(7));
-  else if (['kontext', 'generator', 'archiv', 'system'].includes(ziel)) zeige(ziel);
+  else if (['kontext', 'generator', 'archiv', 'system', 'stimmen'].includes(ziel)) zeige(ziel);
   else if (S.job && !nebenbei(S.job)) zeige('generator');
   else if (S.status && S.status.einrichtung_noetig) zeige('system');
   else zeige(S.contexts.length || !S.podcasts.length ? 'kontext' : 'archiv');
