@@ -1,6 +1,6 @@
 # Podcast Terminal
 
-Podcast Terminal is a macOS app that turns text, PDFs with selectable text, or YouTube transcripts into a two-host podcast. Choose a script provider, generate voices with Qwen-TTS, and play or export the finished MP3. This README describes the published **v0.3.0** build. The app's interface is in German; the English documentation does not change the app.
+Podcast Terminal is a macOS app that turns text, PDFs with selectable text, or YouTube transcripts into a two-host podcast. Choose a script provider, generate voices with Qwen-TTS, and play or export the finished MP3. This README describes the published **v0.3.0** build plus two features that are newer than it: **Read your own text aloud** and the **Voice workshop** are on the `master` branch only and are not in the v0.3.0 ZIP. To use them, run the app from source or build it yourself (see [Run from source](#run-from-source)). The app's interface is in German; the English documentation does not change the app.
 
 ## Install the Mac app
 
@@ -22,9 +22,13 @@ The packaged app keeps its library in `~/Library/Application Support/Podcast-Ter
 
 ## Read your own text aloud
 
+*Not in the v0.3.0 ZIP; available when running from source or in a self-built app.*
+
 In **Generator**, choose **Eigenen Text vorlesen** (Read your own text). Paste a text, pick a voice and speaking rate, and optionally describe the delivery in one line (tone, attitude, what to stress). The wording is spoken as is. Only formatting characters (Markdown hashes, asterisks, link targets) are dropped. Paragraphs, headings and list items get their own pauses. An optional switch lets the script model write a short speaking instruction for each section; it costs one model call and can sound more staged than the default. The reading is saved like an episode, with the original text as `text.txt` next to the MP3.
 
 ## Voice workshop
+
+*Not in the v0.3.0 ZIP; available when running from source or in a self-built app.*
 
 **Stimmen-Werkstatt** (key 6) creates your own voices. They then appear in the voice lists for reading aloud and for both hosts.
 
