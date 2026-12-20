@@ -152,15 +152,16 @@ function vKontext() {
     </div>`;
 }
 
-async function pruefeAufnahme(datei) {
-  if (!datei) return;
+async function pruefeAufnahmen(files) {
+  const liste = [...(files || [])];
+  if (!liste.length) return;
   const fd = new FormData();
-  fd.append('datei', datei);
-  sag('Aufnahme wird gemessen …');
+  liste.forEach((f) => fd.append('dateien', f));
+  sag(liste.length === 1 ? 'Aufnahme wird gemessen …' : `${liste.length} Aufnahmen werden gemessen und zu einer Probe zusammengestellt …`);
   try {
     S.werk.analyse = await api('/api/stimmen/pruefen', { method: 'POST', body: fd });
-    if (!S.werk.klon.name) S.werk.klon.name = datei.name.replace(/\.[^.]+$/, '').slice(0, 40);
-    sag(S.werk.analyse.probleme.length ? 'Die Aufnahme passt so noch nicht.' : 'Aufnahme gemessen.', !!S.werk.analyse.probleme.length);
+    if (!S.werk.klon.name) S.werk.klon.name = liste.length === 1 ? liste[0].name.replace(/\.[^.]+$/, '').slice(0, 40) : 'Meine Stimme';
+    sag(S.werk.analyse.probleme.length ? 'Die Aufnahmen passen so noch nicht.' : 'Probe fertig. Anhören, Haken setzen, klonen.', !!S.werk.analyse.probleme.length);
   } catch (e) { S.werk.analyse = null; fehler(e); }
   zeichne();
 }
@@ -294,8 +295,10 @@ function vStimmen() {
   // Klonen
   const a = S.werk.analyse, k = S.werk.klon;
   const analyse = a ? `<div class="lauf">
-      <h3>Aufnahme gemessen</h3>
-      <p class="klein">Länge ${String(a.dauer_s).replace('.', ',')} s, Abtastrate ${a.abtastrate ? zahl(a.abtastrate) + ' Hz' : 'unbekannt'}, ${a.kanaele === 1 ? 'mono' : a.kanaele === 2 ? 'stereo (nur der erste Kanal zählt)' : 'Kanäle unbekannt'}, ${String(a.groesse_mb).replace('.', ',')} MB.</p>
+      <h3>Probe für die Stimme</h3>
+      <p class="klein">${a.quellen.length === 1 ? 'Aus 1 Aufnahme' : `Aus ${a.quellen.length} Aufnahmen`}: ${String(a.dauer_s).replace('.', ',')} s${a.zusammengestellt && a.abschnitte ? ` in ${a.abschnitte} Stellen` : ''}.</p>
+      <ul class="klein">${a.quellen.map((q) => `<li>${esc(q.name)}: ${String(q.dauer_s).replace('.', ',')} s, davon genutzt ${String(q.genutzt_s).replace('.', ',')} s${q.hinweis ? ` (${esc(q.hinweis)})` : ''}</li>`).join('')}</ul>
+      ${a.marke ? `<div class="reihe"><button class="knopf knopf--klein" data-act="werk-probe-hoeren" data-id="${esc(a.marke)}">Probe anhören</button></div>` : ''}
       ${a.probleme.map((x) => `<p><span class="marke marke--voll">GEHT SO NICHT</span>${esc(x)}</p>`).join('')}
       ${a.hinweise.map((x) => `<p class="klein"><span class="marke">HINWEIS</span>${esc(x)}</p>`).join('')}
       ${a.probleme.length ? '' : `
@@ -303,10 +306,10 @@ function vStimmen() {
           <label class="feld"><span>Name der Stimme</span><input type="text" id="klon-name" maxlength="40" value="${esc(k.name)}" placeholder="z. B. Meine Erzählstimme"></label>
           <label class="feld"><span>Frauen- oder Männerstimme (für die Auswahllisten)</span><select id="klon-geschlecht">${[['', 'keine Angabe'], ['f', 'Frauenstimme'], ['m', 'Männerstimme']].map(([w, t]) => `<option value="${w}" ${k.geschlecht === w ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         </div>
-        <label class="feld"><span>Was in der Aufnahme gesagt wird (nur für die lokale Nutzung nötig; ändern, falls du etwas anderes gesagt hast)</span><textarea id="klon-wortlaut" rows="3">${esc(k.wortlaut)}</textarea></label>
+        ${a.wortlaut_passt ? `<label class="feld"><span>Was in der Aufnahme gesagt wird (nur für die lokale Nutzung nötig; ändern, falls du etwas anderes gesagt hast)</span><textarea id="klon-wortlaut" rows="3">${esc(k.wortlaut)}</textarea></label>` : '<p class="leise klein">Die Probe ist aus mehreren Stellen zusammengesetzt; die Stimme ist deshalb für die Cloud gedacht. Lokal nutzbar wird sie mit einer einzelnen Aufnahme bis 29 Sekunden, deren Wortlaut du angibst.</p>'}
         <label class="haken"><input type="checkbox" class="kreuz" id="klon-einwilligung" ${k.einwilligung ? 'checked' : ''}><span>Das ist meine eigene Stimme, oder die Person, die spricht, ist einverstanden, dass ihre Stimme hier nachgebildet wird.</span></label>
         <div class="reihe"><button class="knopf knopf--haupt" data-act="werk-klonen" ${besetzt || !k.einwilligung ? 'disabled' : ''}>Stimme klonen</button>
-          <span class="leise klein">${d.cloud_moeglich ? 'Die Aufnahme geht an Alibaba Cloud in Singapur; dort entsteht die Stimme in rund 15 Sekunden.' : 'Ohne Alibaba-Schlüssel wird die Stimme nur für die lokale Nutzung angelegt.'}</span></div>`}
+          <span class="leise klein">${d.cloud_moeglich ? 'Die Probe geht an Alibaba Cloud in Singapur; dort entsteht die Stimme in rund 15 Sekunden. Die Aufnahmen selbst bleiben auf diesem Mac.' : 'Ohne Alibaba-Schlüssel wird die Stimme nur für die lokale Nutzung angelegt.'}</span></div>`}
     </div>` : '';
 
   // Entwerfen
@@ -342,16 +345,19 @@ function vStimmen() {
     <h3>Eigene Stimmen</h3>
     ${liste}
     <h3>Stimme klonen</h3>
-    <p>Aus einer Aufnahme entsteht eine Stimme, die sehr nah am Original klingt. So gelingt die Aufnahme:</p>
+    <p>Leg eine oder mehrere Aufnahmen hinein, gern ganz unterschiedliche: ruhig, lebhaft, fragend, erzählend. Die App schneidet Stille weg, gleicht die Lautstärke an und wählt die Stellen, die zusammen am meisten Vielfalt zeigen, bis 29 Sekunden; mehr wertet der Dienst nicht aus. Damit es gut wird:</p>
     <ul class="klein">
-      <li>WAV, MP3 oder M4A, höchstens 10 MB</li>
-      <li>10 bis 20 Sekunden Sprechen; mindestens 5, höchstens 60. Längere Aufnahmen kürzt die App auf die ersten 20 Sekunden.</li>
-      <li>Eine einzige Person, ganze Sätze in normalem Tempo, Pausen kürzer als 2 Sekunden</li>
+      <li>WAV, MP3, M4A und andere gängige Formate, bis zu 12 Dateien, beliebig lang (gelesen werden je Datei höchstens zehn Minuten)</li>
+      <li>Insgesamt mindestens 5 Sekunden Sprechen, besser eine Minute oder mehr, damit die App auswählen kann</li>
+      <li>Eine einzige Person, ganze Sätze, keine Musik im Hintergrund</li>
       <li>Keine Musik, kein Hall, keine Geräusche: ein kleiner, ruhiger Raum, etwa 10 Zentimeter vom Mikrofon</li>
       <li>Abtastrate mindestens 16.000 Hz, besser 24.000 Hz oder mehr. Sprachmemos und QuickTime Player (Ablage, Neue Audioaufnahme) schaffen das.</li>
     </ul>
     <details class="klappe"><summary>Text zum Vorlesen beim Aufnehmen</summary><p style="margin-top:10px">${esc(d.lesetext)}</p></details>
-    <div class="reihe"><button class="knopf" data-act="werk-datei" ${besetzt ? 'disabled' : ''}>Aufnahme auswählen</button><input type="file" id="klon-datei" accept=".wav,.mp3,.m4a,audio/*" hidden></div>
+    <div class="abwurf" id="klon-abwurf" role="button" tabindex="0" data-act="werk-datei">
+      <strong>Aufnahmen hier ablegen</strong>oder klicken und auswählen, eine oder mehrere
+    </div>
+    <input type="file" id="klon-datei" accept=".wav,.mp3,.m4a,.aac,.flac,.aiff,.aif,.caf,.ogg,.opus,audio/*" multiple hidden>
     ${analyse}
     <h3>Stimme entwerfen</h3>
     <p>Aus einer Beschreibung entsteht eine neue Stimme, die es so nicht gibt. Du hörst dir die Entwürfe an und übernimmst den passenden; danach legt die App ihn auch in der Cloud an.</p>
@@ -832,6 +838,7 @@ const AKTION = {
     } catch (e) { fehler(e); }
   },
   'werk-datei': () => $('#klon-datei').click(),
+  'werk-probe-hoeren': (marke) => { const a = $('#probe'); a.src = `/api/stimmen/eingang/${marke}`; a.play().catch(() => {}); },
   'werk-vorlage': (id) => { const a = $('#probe'); a.src = `/api/stimmen/${id}/vorlage?v=${Date.now()}`; a.play().catch(() => {}); },
   'werk-entwurf-hoeren': (name) => { const a = $('#probe'); a.src = `/api/stimmen/entwurf/${name}`; a.play().catch(() => {}); },
   'werk-hoerprobe': async (id) => { try { beobachte(await api(`/api/stimmen/${id}/hoerprobe`, { method: 'POST' })); zeichneWerkLauf(); } catch (e) { fehler(e); } },
@@ -856,7 +863,7 @@ const AKTION = {
   'werk-klonen': async () => {
     const k = S.werk.klon, a = S.werk.analyse;
     try {
-      const r = await api('/api/stimmen/klonen', { json: { marke: a.marke, name: k.name, einwilligung: k.einwilligung, wortlaut: k.wortlaut, geschlecht: k.geschlecht } });
+      const r = await api('/api/stimmen/klonen', { json: { marke: a.marke, name: k.name, einwilligung: k.einwilligung, wortlaut: a.wortlaut_passt ? k.wortlaut : '', geschlecht: k.geschlecht } });
       S.werk.analyse = null; S.werk.klon = { name: '', wortlaut: S.werk.daten.lesetext, geschlecht: '', einwilligung: false };
       sag(`Stimme angelegt: ${r.stimme.name}`);
       if (r.auftrag) beobachte(r.auftrag);
@@ -956,7 +963,7 @@ document.addEventListener('change', (e) => {
   else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
   else if (t.dataset.stimme) stelleEin({ hosts: { [t.dataset.stimme]: { [t.dataset.feld]: t.dataset.feld === 'cloud_rate' ? +t.value : t.value } } }, `${HOSTS[t.dataset.stimme]} spricht ab der nächsten Sendung so.`);
   else if (t.id === 'datei-wahl') { ladeDateien(t.files); t.value = ''; }
-  else if (t.id === 'klon-datei') { pruefeAufnahme(t.files[0]); t.value = ''; }
+  else if (t.id === 'klon-datei') { pruefeAufnahmen(t.files); t.value = ''; }
   else if (t.id === 'klon-einwilligung') { S.werk.klon.einwilligung = t.checked; zeichne(); }
   else if (t.id === 'klon-geschlecht') S.werk.klon.geschlecht = t.value;
   else if (t.id === 'entwurf-geschlecht') S.werk.entwurf.geschlecht = t.value;
@@ -1009,15 +1016,18 @@ document.addEventListener('keydown', (e) => {
   if (view) { zeige(view); return; }
   if (e.key === ' ' && S.view === 'player' && S.ep && S.ep.audio && !e.target.closest('button')) { e.preventDefault(); const a = audio(); if (a.paused) AKTION.start(); else a.pause(); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.id === 'abwurf') { e.preventDefault(); AKTION.dateien(); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.id === 'klon-abwurf') { e.preventDefault(); AKTION['werk-datei'](); }
 });
 
 // Dateien irgendwo aufs Fenster ziehen
 let zieh = 0;
 const hatDateien = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
-document.addEventListener('dragenter', (e) => { if (!hatDateien(e)) return; e.preventDefault(); zieh++; if (S.view !== 'kontext') zeige('kontext'); const a = $('#abwurf'); if (a) a.classList.add('abwurf--aktiv'); });
+// In der Stimmen-Werkstatt gehen abgelegte Dateien in die Klonprobe, sonst in die Kontexte
+const abwurf = () => $('#abwurf') || $('#klon-abwurf');
+document.addEventListener('dragenter', (e) => { if (!hatDateien(e)) return; e.preventDefault(); zieh++; if (S.view !== 'kontext' && S.view !== 'stimmen') zeige('kontext'); const a = abwurf(); if (a) a.classList.add('abwurf--aktiv'); });
 document.addEventListener('dragover', (e) => { if (hatDateien(e)) e.preventDefault(); });
-document.addEventListener('dragleave', (e) => { if (!hatDateien(e)) return; zieh = Math.max(0, zieh - 1); if (!zieh) { const a = $('#abwurf'); if (a) a.classList.remove('abwurf--aktiv'); } });
-document.addEventListener('drop', (e) => { if (!hatDateien(e)) return; e.preventDefault(); zieh = 0; const a = $('#abwurf'); if (a) a.classList.remove('abwurf--aktiv'); ladeDateien(e.dataTransfer.files); });
+document.addEventListener('dragleave', (e) => { if (!hatDateien(e)) return; zieh = Math.max(0, zieh - 1); if (!zieh) { const a = abwurf(); if (a) a.classList.remove('abwurf--aktiv'); } });
+document.addEventListener('drop', (e) => { if (!hatDateien(e)) return; e.preventDefault(); zieh = 0; const a = abwurf(); if (a) a.classList.remove('abwurf--aktiv'); if (S.view === 'stimmen') pruefeAufnahmen(e.dataTransfer.files); else ladeDateien(e.dataTransfer.files); });
 
 ['play', 'pause', 'ended', 'timeupdate', 'loadedmetadata', 'seeked'].forEach((ev) => audio().addEventListener(ev, takt));
 (function schleife() { if (!audio().paused) takt(); requestAnimationFrame(schleife); })();
