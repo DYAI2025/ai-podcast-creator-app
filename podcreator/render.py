@@ -11,7 +11,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import audio, cloud_tts, config, library, tts
+from . import audio, cloud_tts, config, library, regie, tts
 
 SAMPLE_TEXT = {
     "MARA": "Hallo, ich bin Mara. Schön, dass du da bist! Heute nehmen wir uns ein Thema vor, das mich wirklich überrascht hat.",
@@ -89,10 +89,11 @@ def render(
     for i, turn in enumerate(ep["turns"]):
         host = hosts[turn["sprecher"]]
         voice = voice_for(host, settings)
-        ins = instruct_for(host, turn.get("regie", ""), settings, regie_lang)
         for j, chunk in enumerate(audio.split_text(turn["text"])):
             if not re.search(r"[^\W_]", chunk):  # nur Zeichen ohne Laut (etwa "---"): die Stimme lehnt so etwas ab
                 continue
+            # lange Beiträge werden geteilt; die Betonung eines Wortes gilt nur für das Stück, in dem es steht
+            ins = instruct_for(host, regie.betonung_pruefen(turn.get("regie", ""), chunk), settings, regie_lang)
             tempo = str(cloud_tts.tempo_wert(host.get("cloud_rate"))) if cloud else ""
             h = hashlib.sha1("|".join((engine, voice, ins, tempo, language, chunk)).encode()).hexdigest()
             plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h))
