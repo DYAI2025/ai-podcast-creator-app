@@ -120,10 +120,14 @@ def anzahl_woerter(text: str) -> int:
 
 REGIE_SYSTEM = (
     "Du bist Sprechregisseur für eine deutsche Sprachsynthese. Du bekommst einen Text in nummerierten Abschnitten. "
-    "Für jeden Abschnitt schreibst du eine kurze Sprechanweisung auf Deutsch, drei bis zehn Wörter: Haltung, Tempo, "
-    "was betont wird. Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, "
-    "nicht Bühne und nicht Werbung. Die meisten Abschnitte bleiben ruhig; mehr Nachdruck nur, wo der Text selbst "
-    "zuspitzt. Keine Anweisungen wie begeistert, euphorisch, dramatisch oder übertrieben."
+    "Für jeden Abschnitt schreibst du eine Regieanweisung, wie du sie einer Sprecherin im Studio geben würdest: auf Deutsch, "
+    "in normaler Sprache, sechs bis sechzehn Wörter, höchstens 110 Zeichen. Sie sagt, wie der Abschnitt gemeint ist: "
+    "die Haltung oder das Gefühl dahinter, das Tempo und, wo ein einzelnes Wort den Sinn trägt, genau dieses Wort in der Form "
+    "„Betonung auf «Wort»“. Das Wort in «» steht genau so im Abschnitt; höchstens eins pro Abschnitt. "
+    "Beispiele: „Ruhig, ein bisschen verschmitzt, Betonung auf «nie».“ oder „Nachdenklich, langsamer, lässt den Schluss wirken.“ "
+    "Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, nicht Bühne und nicht "
+    "Werbung: Gefühl ja, Übertreibung nein. Mehr Nachdruck nur, wo der Text selbst zuspitzt. Keine Wörter wie begeistert, "
+    "euphorisch, dramatisch, übertrieben, laut oder schreiend."
 )
 REGIE_JE_AUFRUF = 60  # Abschnitte pro Anfrage, damit auch lange Texte in die Antwort passen
 
@@ -140,7 +144,7 @@ def regie_auftrag(abschnitte: list[str], stil: str) -> str:
 
 def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschritt, abgebrochen) -> dict:
     """Schreibt je Abschnitt eine Sprechanweisung in turn["regie"]. Der Text der Abschnitte bleibt, wie er ist."""
-    from . import llm, scriptgen
+    from . import llm, regie, scriptgen
 
     kosten = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
     for start in range(0, len(turns), REGIE_JE_AUFRUF):
@@ -155,11 +159,11 @@ def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschrit
         je_nr = {}
         for e in daten.get("regie") or []:
             try:
-                je_nr[int(e.get("nr"))] = scriptgen._clean_line(e.get("anweisung", ""))[:90]
+                je_nr[int(e.get("nr"))] = scriptgen._clean_line(e.get("anweisung", ""))
             except (TypeError, ValueError, AttributeError):
                 continue
         for i, t in enumerate(stueck, 1):
-            t["regie"] = je_nr.get(i, "")
+            t["regie"] = regie.kuerzen(regie.betonung_pruefen(je_nr.get(i, ""), t["text"]))
         fortschritt(min(1.0, (start + len(stueck)) / len(turns)))
     fehlt = sum(1 for t in turns if not t.get("regie"))
     if fehlt:

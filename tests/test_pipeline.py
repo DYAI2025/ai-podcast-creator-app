@@ -619,5 +619,75 @@ def test_klonprobe_waehlt_vielfalt_statt_anfang():
     f = np.fft.rfftfreq(probe.size, 1 / sr)
     hoch = spek[(f > 240) & (f < 280)].sum() / spek[(f > 90) & (f < 280)].sum()
     assert hoch > 0.15, hoch
-    # Eine Saat von mindestens 5 s steht am Anfang
+    # Die lange Aufnahme zerfällt in viele Abschnitte, aus denen gewählt wird
     assert len(klonprobe.sprechstellen(a, sr)) > 5
+
+
+def test_regie_betonung_nur_wenn_das_wort_im_text_steht():
+    from podcreator import regie
+
+    text = "Das hat er nie gesagt. Wirklich nie."
+    assert regie.betonung_pruefen("Ruhig, verschmitzt, Betonung auf «nie».", text) == "Ruhig, verschmitzt, Betonung auf «nie»."
+    assert regie.betonung_pruefen("Betonung auf „nie“, ruhig.", text) == "Betonung auf «nie», ruhig."
+    assert regie.betonung_pruefen("Ruhig, Betonung auf «immer», langsamer.", text) == "Ruhig, langsamer."
+    assert regie.betonung_pruefen("Ruhig, Betonung auf «ni».", text) == "Ruhig.", "nur ganze Wörter"
+    assert regie.betonung_pruefen("Betonung auf «immer».", text) == ""
+    assert regie.betonung_pruefen("", text) == ""
+    lang = "Nachdenklich, etwas langsamer, lässt den letzten Satz wirken, Betonung auf «nie», zum Schluss leiser werdend und fast flüsternd"
+    k = regie.kuerzen(lang, 60)
+    assert len(k) <= 60 and k.endswith(".") and not k.endswith(" .")
+    # Skripttext: die Regie bleibt außerhalb des Textes, eine erfundene Betonung fällt weg
+    turns = scriptgen.clean_turns([
+        {"sprecher": "MARA", "text": "Der See ist zu sauber.", "regie": "Verschmitzt, Betonung auf «sauber».", "beat": 1},
+        {"sprecher": "JONAS", "text": "Echt jetzt?", "regie": "Ungläubig, Betonung auf «Fische».", "beat": 1},
+    ], set())
+    assert [t["text"] for t in turns] == ["Der See ist zu sauber.", "Echt jetzt?"]
+    assert turns[0]["regie"] == "Verschmitzt, Betonung auf «sauber»." and turns[1]["regie"] == "Ungläubig."
+
+
+def test_regieanweisung_und_sprechgerechtes_schreiben_im_auftrag():
+    from podcreator import prompts, vorlesen
+
+    p = prompts.script_prompt({"beats": []}, [{"id": "F1", "aussage": "x"}], "ausfuehrlich", 5, 700, True, True)
+    assert "Betonung auf «Wort»" in p and "Anweisungsfeld" in p
+    assert "Das wichtige Wort ans Satzende" in p and "ein Gedanke pro Satz" in p
+    assert "Keine Regieanweisungen im Text" in p, "die Regie geht ins Anweisungsfeld, nicht in den gesprochenen Text"
+    assert "Betonung auf «Wort»" in vorlesen.REGIE_SYSTEM and "Du änderst den Text nicht" in vorlesen.REGIE_SYSTEM
+
+
+def test_betonung_gilt_nur_fuer_das_stueck_mit_dem_wort(monkeypatch):
+    """Ein langer Abschnitt wird für die Synthese geteilt: „Betonung auf «Wort»“ geht nur an das Stück, in dem das Wort steht."""
+    import numpy as np
+
+    from podcreator import library, render, tts
+
+    gesendet = []
+
+    class Attrappe:
+        parallel, load_s = 1, 0.0
+
+        def close(self):
+            pass
+
+    def fake_synth(worker, text, speaker, instruct, language, out):
+        gesendet.append((text, instruct))
+        audio.write_wav(out, np.full(int(24000 * 0.068 * len(text)), 0.1, dtype=np.float32), 24000)
+        return {"ok": True, "audio_s": 0.068 * len(text), "proc_s": 0.0}
+
+    monkeypatch.setattr(tts, "get_worker", lambda s: Attrappe())
+    monkeypatch.setattr(render, "synth_line", fake_synth)
+    teil1 = "Der Bodensee ist ein großer See im Süden. " * 8  # über 300 Zeichen: wird geteilt
+    teil2 = "Und am Ende steht ein Wort, auf das es ankommt: Phosphor."
+    vorleser = {"name": "Vorleser", "cloud_voice": "xunanchuan", "local_voice": "jonas", "speaker": "ryan", "cloud_rate": 1.0, "persona_de": "Ruhig vorlesen.", "persona": "", "stil": ""}
+    ep = library.create_lesung("Test", teil1 + teil2, vorleser)
+    ep["turns"][0]["regie"] = "Sachlich, Betonung auf «Phosphor»."
+    ep["regie_sprache"] = "de"
+    library.store(ep)
+    settings = {**config.load_settings(), "tts_engine": "dashscope"}
+    render.render(ep["id"], settings, lambda m: None, lambda *a: None, lambda: False)
+    assert len(gesendet) == 2, gesendet
+    (t1, i1), (t2, i2) = gesendet
+    assert "Phosphor" not in t1 and i1 == "Ruhig vorlesen. Sachlich."
+    assert "Phosphor" in t2 and i2 == "Ruhig vorlesen. Sachlich, Betonung auf «Phosphor»."
+    assert "".join(t for t, _ in gesendet).replace(" ", "") == (teil1 + teil2).replace(" ", ""), "Wortlaut unverändert"
+    library.delete(ep["id"])
