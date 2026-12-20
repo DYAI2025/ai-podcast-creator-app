@@ -121,7 +121,17 @@ def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words:
     slim_board = {k: board.get(k) for k in ("titel", "kernfrage", "positionen", "beats") if board.get(k)}
     n_turns = max(16, round(words / 24))
     regie = (
-        'Gib jedem Beitrag im Feld "regie" eine kurze deutsche Sprechanweisung für die Sprachsynthese, drei bis acht Wörter. Der Grundton ist ein natürliches Gespräch am Tisch, nicht Bühne und nicht Werbung: zum Beispiel "Ruhig, beiläufig, im Gesprächston." oder "Nachdenklich, etwas langsamer." oder "Trocken, mit leichtem Schmunzeln.". Die meisten Beiträge bleiben unaufgeregt; deutlich mehr Energie ("Bestimmt, lässt nicht locker.") bekommen nur die zwei, drei Stellen mit Spannung 5. Keine Anweisungen wie begeistert, euphorisch, dramatisch oder übertrieben betont.'
+        'Gib jedem Beitrag im Feld "regie" eine Regieanweisung, wie sie eine Sprechregisseurin im Studio geben würde: auf Deutsch, in normaler Sprache, '
+        'sechs bis sechzehn Wörter, höchstens 110 Zeichen. Sie geht ins Anweisungsfeld der Stimme und sagt, wie der Satz gemeint ist: '
+        'die Haltung oder das Gefühl dahinter (verschmitzt, ungläubig, nachdenklich, leise betroffen, trocken, neugierig), das Tempo '
+        '(ruhig, etwas schneller, kleine Pause vor dem Schluss) und, wo ein einzelnes Wort den Sinn trägt, genau dieses Wort in der Form '
+        '„Betonung auf «Wort»“. Das Wort in «» steht genau so im Text dieses Beitrags; höchstens ein betontes Wort pro Beitrag. '
+        'Beispiele: "Ruhig, ein bisschen verschmitzt, Betonung auf «nie»." oder "Ungläubig, hakt nach, wird zum Ende hin leiser." '
+        'oder "Nachdenklich, langsamer, lässt den letzten Satz wirken." oder "Trocken, mit hörbarem Schmunzeln, Betonung auf «natürlich».". '
+        'Die Regie folgt der Stimmung des Beats und dem, was der andere gerade gesagt hat, und wechselt von Beitrag zu Beitrag; '
+        'zwei gleiche Anweisungen hintereinander gibt es nicht. Der Grundton bleibt ein echtes Gespräch am Tisch, nicht Bühne und nicht Werbung: '
+        'Gefühl ja, Übertreibung nein. Mehr Nachdruck ("Bestimmt, lässt nicht locker.") nur an den Stellen mit Spannung 4 oder 5. '
+        'Keine Wörter wie begeistert, euphorisch, dramatisch, übertrieben, laut oder schreiend.'
         if regie_de
         else 'Gib jedem Beitrag im Feld "regie" eine kurze englische Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amused, quick, teasing." oder "Quiet, serious, slowing down.". Wechsle die Regie mit der Stimmung des Beats.'
     )
@@ -155,7 +165,9 @@ SO KLINGT ES NACH ZWEI MENSCHEN:
 - Die Hörer sind dabei: Sprich sie direkt mit du an, am Anfang, an Wendepunkten und am Schluss. Stell ihnen Fragen, lass sie raten, bevor die Auflösung kommt, und sag ihnen, worauf sie gleich achten sollen.
 - Spannung: Halte dich an die Spannungswerte im Storyboard. Wirf Fragen auf, bevor du sie beantwortest. Setz vor Themenwechseln einen kleinen Cliffhanger. Der Wendepunkt muss hörbar sein: Einer der beiden ändert dort erkennbar seine Einschätzung.
 - Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und kurze Sätze, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen.
-- Sprechsprache: kurze Sätze, gelegentlich „na ja“, „okay“, „warte mal“, aber sparsam. Keine Schachtelsätze, keine Aufzählungslisten, keine Abkürzungen. Zahlen und Einheiten so ausschreiben, wie man sie spricht („siebzehn Millionen“, „Prozent“, „zum Beispiel“). Fachwörter beim ersten Mal erklären.
+- Fürs Ohr geschrieben, nicht fürs Auge: ein Gedanke pro Satz, die meisten Sätze unter fünfzehn Wörtern, kein Satz über fünfundzwanzig. Keine Schachtelsätze, keine Einschübe zwischen Subjekt und Verb, keine Aufzählungslisten, keine Abkürzungen.
+- Das wichtige Wort ans Satzende: Im Deutschen landet die Betonung von selbst am Ende des Satzes. Stell das Wort, auf das es ankommt, also nach hinten, und lass danach nichts Unwichtiges mehr folgen. Lieber „Dem See fehlt etwas: Nährstoffe.“ als „Nährstoffe fehlen dem See, wie man inzwischen weiß.“ Eine Pointe bekommt einen eigenen kurzen Satz.
+- Sprechsprache: gelegentlich „na ja“, „okay“, „warte mal“, aber sparsam. Zahlen und Einheiten so ausschreiben, wie man sie spricht („siebzehn Millionen“, „Prozent“, „zum Beispiel“). Fachwörter beim ersten Mal erklären.
 - Die beiden nennen sich gelegentlich beim Namen, aber nicht in jedem Beitrag.
 - Beginne mit dem Cold Open, nicht mit einer Begrüßung. Ende mit einem Gedanken zum Mitnehmen und einer kurzen Verabschiedung beider.
 
