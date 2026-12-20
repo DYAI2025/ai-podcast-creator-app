@@ -408,7 +408,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         dialog.allowsMultipleSelection = parameters.allowsMultipleSelection
         dialog.canChooseDirectories = false
         dialog.canChooseFiles = true
-        dialog.allowedContentTypes = [.text, .pdf]
+        // Texte und PDFs für den Kontext, Aufnahmen (WAV, MP3, M4A) für die Stimmen-Werkstatt.
+        // WebKit gibt das accept-Attribut des Feldes nicht öffentlich weiter; die Seite prüft das Format danach selbst.
+        dialog.allowedContentTypes = [.text, .pdf, .audio]
         dialog.prompt = "Laden"
         let antwort = await dialog.beginSheetModal(for: fenster)
         return antwort == .OK ? dialog.urls : nil
