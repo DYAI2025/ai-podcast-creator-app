@@ -32,10 +32,12 @@ from . import audio, config, keychain
 CLOUD_MODELL = "qwen-audio-3.1-tts-flash"
 DESIGN_MODELL = "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit"
 DESIGN_MODELL_GB = 2.9  # gleiche Größe wie das Base-Modell (beide 1,7B, 8 Bit)
-FORMATE = (".wav", ".mp3", ".m4a")
-MAX_BYTES = 10 * 1024 * 1024
-MAX_SEKUNDEN_DATEI = 60.0  # mehr nimmt der Dienst nicht an
-VORLAGE_SEKUNDEN = 20.0  # empfohlen sind 10 bis 20 s; längere Aufnahmen werden auf die ersten 20 s gekürzt
+FORMATE = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".aiff", ".aif", ".caf", ".ogg", ".opus")
+# Die Grenzen des Dienstes (eine Datei, höchstens 60 s und 10 MB) gelten für die fertige Probe, nicht für die Aufnahmen:
+# die App stellt daraus selbst eine Probe von höchstens 29 s zusammen (klonprobe.py).
+MAX_BYTES = 200 * 1000 * 1000  # je Aufnahme
+MAX_DATEIEN = 12
+MAX_SEKUNDEN_DATEI = 600.0  # je Aufnahme liest die App höchstens zehn Minuten
 SR = 24000
 
 # Zum Vorlesen beim Aufnehmen: rund 20 Sekunden, ganze Sätze, verschiedene Laute, eine Frage
@@ -159,85 +161,125 @@ def _ffmpeg() -> str:
 
 
 def pruefe_aufnahme(daten: bytes, dateiname: str) -> dict:
-    """Misst eine hochgeladene Aufnahme und legt sie als 24-kHz-Mono-WAV im Eingang ab.
+    """Eine einzelne Aufnahme; siehe pruefe_aufnahmen."""
+    return pruefe_aufnahmen([(daten, dateiname)])
 
-    Gibt {"marke", "dauer_s", "abtastrate", "kanaele", "groesse_mb", "probleme", "hinweise", "gekuerzt"} zurück.
-    Probleme verhindern das Klonen, Hinweise nicht.
-    """
+
+def _lies(daten: bytes, dateiname: str, eingang: Path, ff: str) -> tuple[np.ndarray, int, int, list[str]]:
+    """Wandelt eine Aufnahme in 24 kHz mono. Gibt (Audio, Abtastrate der Quelle, Kanäle, Hinweise) zurück."""
     endung = Path(dateiname or "").suffix.lower()
-    if endung not in FORMATE:
-        raise StimmenError(f"Format {endung or 'unbekannt'} geht nicht. Möglich sind WAV, MP3 und M4A.")
-    if len(daten) > MAX_BYTES:
-        raise StimmenError(f"Die Datei ist {len(daten) / 1e6:.1f} MB groß; erlaubt sind höchstens 10 MB.".replace(".", ","))
+    roh = eingang / f"{uuid.uuid4().hex[:12]}_roh{endung}"
+    wav = roh.with_name(roh.stem + "_mono.wav")
+    roh.write_bytes(daten)
+    try:
+        info = subprocess.run([ff, "-hide_banner", "-i", str(roh)], capture_output=True, text=True).stderr
+        m = re.search(r"Audio: [^,]+, (\d+) Hz, (mono|stereo|[0-9.]+ channels|\d+ channels)", info)
+        abtastrate = int(m.group(1)) if m else 0
+        kanaele = 1 if m and m.group(2) == "mono" else 2 if m else 0
+        # nur der erste Kanal zählt (so verarbeitet es auch der Dienst); mehr als zehn Minuten liest die App nicht
+        r = subprocess.run([ff, "-v", "error", "-y", "-i", str(roh), "-t", str(MAX_SEKUNDEN_DATEI), "-af", "pan=mono|c0=c0", "-ar", str(SR), "-sample_fmt", "s16", str(wav)],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not wav.exists():
+            raise StimmenError(f"„{dateiname}“ ließ sich nicht lesen: " + (r.stderr or "").strip()[-160:])
+        a, _ = audio.read_wav(wav)
+    finally:
+        roh.unlink(missing_ok=True)
+        wav.unlink(missing_ok=True)
+    hinweise = []
+    if a.size and float(np.mean(np.abs(a) >= 0.999)) > 0.0005:
+        hinweise.append("übersteuert an manchen Stellen; die App bevorzugt die sauberen")
+    if a.size / SR >= MAX_SEKUNDEN_DATEI - 0.1:
+        hinweise.append(f"länger als {MAX_SEKUNDEN_DATEI / 60:.0f} Minuten; nur der Anfang wird gelesen")
+    return a, abtastrate, kanaele, hinweise
+
+
+def pruefe_aufnahmen(dateien: list[tuple[bytes, str]]) -> dict:
+    """Liest eine oder mehrere Aufnahmen und stellt daraus automatisch die Klonprobe zusammen (siehe klonprobe).
+
+    Legt die Probe als 24-kHz-Mono-WAV im Eingang ab. Gibt {"marke", "dauer_s", "quellen", "probleme", "hinweise",
+    "gekuerzt", "zusammengestellt", "wortlaut_passt", "abschnitte", ...} zurück. Probleme verhindern das Klonen, Hinweise nicht.
+    """
+    from . import klonprobe
+
+    if not dateien:
+        raise StimmenError("Keine Aufnahme ausgewählt.")
+    if len(dateien) > MAX_DATEIEN:
+        raise StimmenError(f"Höchstens {MAX_DATEIEN} Aufnahmen auf einmal.")
+    for daten, name in dateien:
+        endung = Path(name or "").suffix.lower()
+        if endung not in FORMATE:
+            raise StimmenError(f"„{name}“: Format {endung or 'unbekannt'} geht nicht. Möglich sind {', '.join(e[1:].upper() for e in FORMATE)}.")
+        if len(daten) > MAX_BYTES:
+            raise StimmenError(f"„{name}“ ist {len(daten) / 1e6:.0f} MB groß; erlaubt sind höchstens {MAX_BYTES // 1_000_000} MB je Datei.")
     eingang = ordner() / "_eingang"
     eingang.mkdir(exist_ok=True)
     for alt in eingang.iterdir():  # Reste älter als ein Tag entfernen
         if time.time() - alt.stat().st_mtime > 86400:
             alt.unlink(missing_ok=True)
-    marke = uuid.uuid4().hex[:12]
-    roh = eingang / f"{marke}_roh{endung}"
-    roh.write_bytes(daten)
     ff = _ffmpeg()
-    info = subprocess.run([ff, "-hide_banner", "-i", str(roh)], capture_output=True, text=True).stderr
-    m = re.search(r"Audio: [^,]+, (\d+) Hz, (mono|stereo|[0-9.]+ channels|\d+ channels)", info)
-    abtastrate = int(m.group(1)) if m else 0
-    kanaele = 1 if m and m.group(2) == "mono" else 2 if m else 0
-    wav = eingang / f"{marke}.wav"
-    # nur der erste Kanal zählt (so verarbeitet es auch der Dienst)
-    r = subprocess.run([ff, "-v", "error", "-y", "-i", str(roh), "-af", "pan=mono|c0=c0", "-ar", str(SR), "-sample_fmt", "s16", str(wav)], capture_output=True, text=True)
-    roh.unlink(missing_ok=True)
-    if r.returncode != 0 or not wav.exists():
-        raise StimmenError("Die Aufnahme ließ sich nicht lesen: " + (r.stderr or "").strip()[-200:])
-    a, sr = audio.read_wav(wav)
-    dauer = a.size / sr
-    probleme, hinweise = [], []
-    if dauer > MAX_SEKUNDEN_DATEI:
-        probleme.append(f"Die Aufnahme ist {dauer:.0f} Sekunden lang; mehr als 60 Sekunden nimmt der Dienst nicht an.")
-    if dauer < 5:
-        probleme.append(f"Die Aufnahme ist nur {dauer:.1f} Sekunden lang; gebraucht werden mindestens 5, besser 10 bis 20 Sekunden.".replace(".", ","))
-    elif dauer < 10:
-        hinweise.append("Unter 10 Sekunden wird die Stimme oft ungenauer. 10 bis 20 Sekunden sind ideal.")
-    if abtastrate and abtastrate < 16000:
-        probleme.append(f"Die Abtastrate ist {abtastrate} Hz; nötig sind mindestens 16.000 Hz.")
-    elif abtastrate and abtastrate < 24000:
-        hinweise.append(f"Die Abtastrate ist {abtastrate} Hz. Empfohlen sind 24.000 Hz oder mehr.")
-    if a.size:
-        spitze = float(np.max(np.abs(a)))
-        rms = float(np.sqrt(np.mean(a ** 2)))
-        if spitze >= 0.999:
-            hinweise.append("Die Aufnahme übersteuert an manchen Stellen. Etwas leiser aufnehmen oder weiter weg vom Mikrofon.")
-        if rms < 0.01:
-            hinweise.append("Die Aufnahme ist sehr leise. Näher ans Mikrofon, etwa 10 Zentimeter.")
-        rahmen = int(0.05 * sr)
-        n = a.size // rahmen
-        if n > 4:
-            pegel = np.sqrt(np.mean(a[: n * rahmen].reshape(n, rahmen) ** 2, axis=1))
-            still = pegel < max(1e-4, pegel.max() * 10 ** (-40 / 20))
-            laengste, lauf = 0, 0
-            for s in still:
-                lauf = lauf + 1 if s else 0
-                laengste = max(laengste, lauf)
-            if laengste * 0.05 > 2.0:
-                hinweise.append(f"Eine Pause ist {laengste * 0.05:.1f} Sekunden lang. Pausen über 2 Sekunden machen das Klonen ungenauer.".replace(".", ","))
-            leise = pegel[~still]
-            if leise.size and still.mean() < 0.02 and np.percentile(pegel, 10) > pegel.max() * 0.1:
-                hinweise.append("Zwischen den Sätzen ist es nie ganz still; das klingt nach Hintergrundgeräusch oder Musik.")
-    gekuerzt = False
-    if not probleme and dauer > VORLAGE_SEKUNDEN + 0.5:
-        a = a[: int(VORLAGE_SEKUNDEN * sr)]
-        audio.write_wav(wav, a, sr)
-        gekuerzt = True
-        hinweise.append(f"Für die Stimme werden die ersten {VORLAGE_SEKUNDEN:.0f} Sekunden genutzt.")
+    quellen, aufnahmen, probleme, hinweise = [], [], [], []
+    for daten, name in dateien:
+        q = {"name": name, "dauer_s": 0.0, "genutzt_s": 0.0, "abtastrate": 0, "kanaele": 0, "groesse_mb": round(len(daten) / 1e6, 2), "hinweis": ""}
+        quellen.append(q)
+        try:
+            a, q["abtastrate"], q["kanaele"], h = _lies(daten, name, eingang, ff)
+        except StimmenError as exc:
+            q["hinweis"] = str(exc)
+            continue
+        q["dauer_s"] = round(a.size / SR, 1)
+        if q["abtastrate"] and q["abtastrate"] < 16000:
+            h.append(f"Abtastrate {q['abtastrate']} Hz, nötig sind mindestens 16.000 Hz; bleibt draußen")
+        elif a.size < SR:
+            h.append("kürzer als eine Sekunde; bleibt draußen")
+        else:
+            aufnahmen.append((name, a))
+        q["hinweis"] = "; ".join(h)
+    if not aufnahmen:
+        probleme.append("Keine der Aufnahmen ließ sich nutzen.")
+        probe, bericht = np.zeros(0, dtype=np.float32), {"abschnitte": 0, "genutzt": {}, "rauschabstand_db": {}, "unveraendert": False}
+    else:
+        probe, bericht = klonprobe.zusammenstellen(aufnahmen, SR)
+    dauer = probe.size / SR
+    for q in quellen:
+        q["genutzt_s"] = bericht["genutzt"].get(q["name"], 0.0)
+        snr = bericht["rauschabstand_db"].get(q["name"])
+        if snr is not None and 0 < snr < 20 and not q["hinweis"]:
+            q["hinweis"] = "rauscht oder hat Hintergrundgeräusche; die App bevorzugt die saubersten Stellen"
+    if aufnahmen and dauer < 5:
+        probleme.append(f"Es kamen nur {dauer:.1f} Sekunden Sprechen zusammen; gebraucht werden mindestens 5, besser 15 bis 29.".replace(".", ","))
+    elif aufnahmen and dauer < 10:
+        hinweise.append("Unter 10 Sekunden wird die Stimme oft ungenauer. Mehr Aufnahmen helfen.")
+    gesamt = sum(q["dauer_s"] for q in quellen)
+    if len(aufnahmen) > 1 or not bericht.get("unveraendert"):
+        if probe.size:
+            hinweise.append(f"Aus {gesamt:.0f} Sekunden Aufnahme hat die App {bericht['abschnitte']} Stellen mit möglichst unterschiedlichem Klang, Tempo und Tonfall gewählt: {str(round(dauer, 1)).replace('.', ',')} Sekunden, mehr wertet der Dienst nicht aus.")
+    marke = uuid.uuid4().hex[:12]
+    if probe.size:
+        audio.write_wav(eingang / f"{marke}.wav", probe, SR)
+        (eingang / f"{marke}.json").write_text(json.dumps({"wortlaut_passt": bool(bericht.get("unveraendert")), "dateien": len(aufnahmen)}), "utf-8")
     return {
-        "marke": marke,
+        "marke": marke if probe.size else "",
         "dauer_s": round(dauer, 1),
-        "abtastrate": abtastrate,
-        "kanaele": kanaele,
-        "groesse_mb": round(len(daten) / 1e6, 2),
+        "gesamt_s": round(gesamt, 1),
+        "quellen": quellen,
+        "abschnitte": bericht["abschnitte"],
+        "zusammengestellt": not bericht.get("unveraendert"),
+        "wortlaut_passt": bool(bericht.get("unveraendert")),
         "probleme": probleme,
         "hinweise": hinweise,
-        "gekuerzt": gekuerzt,
+        "gekuerzt": gesamt > dauer + 0.5,
+        # für eine einzelne Aufnahme wie bisher
+        "abtastrate": quellen[0]["abtastrate"] if len(quellen) == 1 else 0,
+        "kanaele": quellen[0]["kanaele"] if len(quellen) == 1 else 0,
+        "groesse_mb": round(sum(q["groesse_mb"] for q in quellen), 2),
     }
+
+
+def eingang_info(marke: str) -> dict:
+    try:
+        return json.loads((eingang_wav(marke).with_suffix(".json")).read_text("utf-8"))
+    except (KeyError, OSError, ValueError):
+        return {}
 
 
 def eingang_wav(marke: str) -> Path:
@@ -318,7 +360,11 @@ def in_cloud_bringen(kennung: str, settings: dict, say, abgebrochen) -> dict:
     roh = (pfad(kennung) / "probe.wav").read_bytes()
     prefix = re.sub(r"[^a-z0-9]", "", kennung)[:10] or "stimme"
     say("Die Vorlage geht an Alibaba Cloud in Singapur und wird dort als Stimme angelegt.")
-    out = _cloud(settings, {"action": "create_voice", "target_model": CLOUD_MODELL, "prefix": prefix, "audio": "data:audio/wav;base64," + base64.b64encode(roh).decode()})
+    from .klonprobe import PROMPT_S
+
+    # ohne max_prompt_audio_length wertet der Dienst nur die ersten 10 s aus
+    out = _cloud(settings, {"action": "create_voice", "target_model": CLOUD_MODELL, "prefix": prefix, "audio": "data:audio/wav;base64," + base64.b64encode(roh).decode(),
+                            "language_hints": ["de"], "max_prompt_audio_length": PROMPT_S})
     vid = out.get("voice_id")
     if not vid:
         raise StimmenError("Alibaba hat keine Stimmen-Kennung zurückgegeben.")
