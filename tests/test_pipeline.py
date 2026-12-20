@@ -415,7 +415,7 @@ def test_vorlesen_mit_betonung_je_abschnitt(monkeypatch):
     config.save_settings({"tts_engine": "mock", "vorlesen": {"stil": ""}})
 
 
-def _sprech_wav(sekunden: float, sr: int = 44100) -> bytes:
+def _sprech_wav(sekunden: float, sr: int = 44100, ton: float = 180.0, silben_hz: float = 3.0, pegel: float = 0.3) -> bytes:
     """Ersatz für eine Sprachaufnahme: Silben aus Tönen mit kurzen Pausen, als 44,1-kHz-Stereo-WAV."""
     import io
     import wave
@@ -423,8 +423,8 @@ def _sprech_wav(sekunden: float, sr: int = 44100) -> bytes:
     import numpy as np
 
     t = np.arange(int(sekunden * sr)) / sr
-    silben = (np.sin(2 * np.pi * 3.0 * t) > -0.3).astype(np.float32)  # dreimal pro Sekunde kurz Stille
-    a = 0.3 * np.sin(2 * np.pi * 180 * t) * silben
+    silben = (np.sin(2 * np.pi * silben_hz * t) > -0.3).astype(np.float32)  # dreimal pro Sekunde kurz Stille
+    a = pegel * np.sin(2 * np.pi * ton * t) * silben
     stereo = np.stack([a, a * 0.5], axis=1)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -444,6 +444,7 @@ def test_stimmen_werkstatt_klonen_variante_loeschen(monkeypatch):
         if url.endswith("/tts/customization"):
             if inp["action"] == "create_voice":
                 assert inp["audio"].startswith("data:audio/wav;base64,") and inp["target_model"] == "qwen-audio-3.1-tts-flash"
+                assert inp["max_prompt_audio_length"] == 30.0 and inp["language_hints"] == ["de"], "ohne die Angabe wertet der Dienst nur 10 s aus"
                 return 200, {"output": {"voice_id": f"qwen-audio-3.1-tts-flash-{inp['prefix']}-{len(calls)}"}}
             if inp["action"] == "query_voice":
                 return 200, {"output": {"status": "OK"}}
@@ -478,12 +479,17 @@ def test_stimmen_werkstatt_klonen_variante_loeschen(monkeypatch):
             time.sleep(0.05)
         return job
 
-    # Prüfen: falsches Format, zu kurz, zu lang wird gekürzt, Stereo wird mono
-    assert c.post("/api/stimmen/pruefen", files={"datei": ("x.ogg", b"123", "audio/ogg")}).status_code == 422
-    kurz = c.post("/api/stimmen/pruefen", files={"datei": ("kurz.wav", _sprech_wav(3), "audio/wav")}).json()
+    # Prüfen: falsches Format, zu kurz, bis 29 s bleibt die Aufnahme ganz, Stereo wird mono
+    assert c.post("/api/stimmen/pruefen", files={"dateien": ("x.txt", b"123", "text/plain")}).status_code == 422
+    kaputt = c.post("/api/stimmen/pruefen", files={"dateien": ("x.ogg", b"123", "audio/ogg")}).json()
+    assert kaputt["probleme"] and not kaputt["marke"] and "lesen" in kaputt["quellen"][0]["hinweis"]
+    kurz = c.post("/api/stimmen/pruefen", files={"dateien": ("kurz.wav", _sprech_wav(3), "audio/wav")}).json()
     assert kurz["probleme"] and "5" in kurz["probleme"][0]
-    lang = c.post("/api/stimmen/pruefen", files={"datei": ("lang.wav", _sprech_wav(26), "audio/wav")}).json()
-    assert lang["probleme"] == [] and lang["gekuerzt"] and lang["abtastrate"] == 44100 and lang["kanaele"] == 2 and 25.5 < lang["dauer_s"] < 26.5
+    lang = c.post("/api/stimmen/pruefen", files={"dateien": ("lang.wav", _sprech_wav(26), "audio/wav")}).json()
+    assert lang["probleme"] == [] and not lang["gekuerzt"] and lang["wortlaut_passt"] and lang["abtastrate"] == 44100 and lang["kanaele"] == 2 and 25.5 < lang["dauer_s"] < 26.5
+    zulang = c.post("/api/stimmen/pruefen", files={"dateien": ("zulang.wav", _sprech_wav(45), "audio/wav")}).json()
+    assert zulang["probleme"] == [] and zulang["gekuerzt"] and not zulang["wortlaut_passt"] and 15 < zulang["dauer_s"] <= 29.0
+    assert c.get(f"/api/stimmen/eingang/{zulang['marke']}").status_code == 200 and c.get("/api/stimmen/eingang/zzz").status_code == 404
 
     # Klonen nur mit Einwilligung
     r = c.post("/api/stimmen/klonen", json={"marke": lang["marke"], "name": "Meine Stimme", "einwilligung": False})
@@ -492,7 +498,7 @@ def test_stimmen_werkstatt_klonen_variante_loeschen(monkeypatch):
     k = r["stimme"]["kennung"]
     assert warte(r["auftrag"])["status"] == "fertig"
     e = next(x for x in c.get("/api/stimmen").json()["eigene"] if x["kennung"] == k)
-    assert e["cloud"] and e["lokal"] and 19.5 < e["dauer_s"] < 20.5, "auf 20 s gekürzt"
+    assert e["cloud"] and e["lokal"] and 25.5 < e["dauer_s"] < 26.5, "bis 29 s bleibt die Aufnahme ganz"
     assert cloud_tts.stimme("eigen:" + k)["voice"].startswith("qwen-audio-3.1-tts-flash-meinestim")
     assert "geheim" not in (stimmen.pfad(k) / "stimme.json").read_text("utf-8")
     assert c.post("/api/stimmen/klonen", json={"marke": lang["marke"], "name": "Meine Stimme", "einwilligung": True}).status_code in (404, 422)
@@ -533,6 +539,88 @@ def test_trennlinien_html_und_zitate_werden_nicht_gesprochen():
     fertig = render.render(ep["id"], config.load_settings(), lambda m: None, lambda *a, **k: None, lambda: False)
     assert fertig["audio"]["dauer_s"] > 1 and fertig["turns"][1].get("start_s") is None
     library.delete(ep["id"])
+
+
+def test_klonprobe_aus_mehreren_aufnahmen(monkeypatch):
+    """Mehrere Aufnahmen rein, ein Knopf: die App stellt eine Probe bis 29 s zusammen und klont sie."""
+    from podcreator import cloud_tts, stimmen
+
+    gesendet = []
+
+    def fake_post(url, body, key):
+        inp = body["input"]
+        if inp["action"] == "create_voice":
+            gesendet.append(inp)
+            return 200, {"output": {"voice_id": "qwen-audio-3.1-tts-flash-mehrere-1"}}
+        if inp["action"] == "query_voice":
+            return 200, {"output": {"status": "OK"}}
+        return 200, {"output": {}}
+
+    monkeypatch.setattr(cloud_tts, "_post_json", fake_post)
+    monkeypatch.setattr(stimmen.keychain, "read", lambda service: "geheim")
+    import podcreator.server as srv
+    monkeypatch.setattr(srv.keychain, "exists", lambda service: True)
+    monkeypatch.setattr(stimmen.time, "sleep", lambda s: None)
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+
+    dateien = [
+        ("dateien", ("ruhig.wav", _sprech_wav(40, ton=110, silben_hz=2.0, pegel=0.1), "audio/wav")),
+        ("dateien", ("lebhaft.m4a.wav", _sprech_wav(30, ton=240, silben_hz=5.0, pegel=0.6), "audio/wav")),
+        ("dateien", ("frage.wav", _sprech_wav(12, ton=170, silben_hz=3.5), "audio/wav")),
+        ("dateien", ("zu-leise-abgetastet.wav", _sprech_wav(10, sr=8000), "audio/wav")),
+    ]
+    a = c.post("/api/stimmen/pruefen", files=dateien).json()
+    assert a["probleme"] == [] and a["zusammengestellt"] and not a["wortlaut_passt"]
+    assert 27 <= a["dauer_s"] <= 29.0, a["dauer_s"]
+    genutzt = {q["name"]: q["genutzt_s"] for q in a["quellen"]}
+    assert genutzt["ruhig.wav"] > 0 and genutzt["lebhaft.m4a.wav"] > 0 and genutzt["frage.wav"] > 0, genutzt
+    assert genutzt["zu-leise-abgetastet.wav"] == 0 and "16.000" in a["quellen"][3]["hinweis"]
+
+    # Die Probe ist auf gleiche Sprechlautstärke gebracht: leise und laute Aufnahme liegen nah beieinander
+    import numpy as np
+    probe, sr = audio.read_wav(stimmen.eingang_wav(a["marke"]))
+    assert probe.size / sr <= 29.0 and float(np.max(np.abs(probe))) <= 0.9
+    r = int(0.02 * sr)
+    fenster = np.sqrt(np.mean(probe[: probe.size // r * r].reshape(-1, r) ** 2, axis=1))
+    db = 20 * np.log10(fenster[fenster > fenster.max() * 0.1])
+    assert np.percentile(db, 95) - np.percentile(db, 25) < 3, "Aufnahmen mit 0,1 und 0,6 Pegel (15,6 dB Abstand) sind angeglichen"
+
+    r = c.post("/api/stimmen/klonen", json={"marke": a["marke"], "name": "Vielfalt", "einwilligung": True, "wortlaut": "passt nicht"}).json()
+    job = r["auftrag"]
+    for _ in range(200):
+        job = c.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] not in ("wartet", "laeuft"):
+            break
+        time.sleep(0.05)
+    assert job["status"] == "fertig"
+    assert len(gesendet) == 1 and gesendet[0]["max_prompt_audio_length"] == 30.0
+    e = r["stimme"]
+    assert not e["lokal"] and e["herkunft"] == "Aus 3 Aufnahmen zusammengestellt", e
+    c.delete(f"/api/stimmen/{e['kennung']}")
+
+
+def test_klonprobe_waehlt_vielfalt_statt_anfang():
+    """Steckt das Lebhafte am Ende einer langen, gleichförmigen Aufnahme, holt die Auswahl es trotzdem hinein."""
+    import numpy as np
+
+    from podcreator import klonprobe
+
+    sr = 24000
+
+    def ton(sek, hz, silben):
+        t = np.arange(int(sek * sr)) / sr
+        return (0.3 * np.sin(2 * np.pi * hz * t) * (np.sin(2 * np.pi * silben * t) > -0.3)).astype(np.float32)
+
+    a = np.concatenate([ton(50, 110, 2.0), np.zeros(sr, dtype=np.float32), ton(10, 260, 5.0)])
+    probe, bericht = klonprobe.zusammenstellen([("lang.wav", a)], sr)
+    assert probe.size / sr <= klonprobe.ZIEL_S and not bericht["unveraendert"]
+    # Anteil hoher Töne in der Probe: der lebhafte Teil (260 Hz) muss vorkommen
+    spek = np.abs(np.fft.rfft(probe))
+    f = np.fft.rfftfreq(probe.size, 1 / sr)
+    hoch = spek[(f > 240) & (f < 280)].sum() / spek[(f > 90) & (f < 280)].sum()
+    assert hoch > 0.15, hoch
+    # Die lange Aufnahme zerfällt in viele Abschnitte, aus denen gewählt wird
+    assert len(klonprobe.sprechstellen(a, sr)) > 5
 
 
 def test_regie_betonung_nur_wenn_das_wort_im_text_steht():

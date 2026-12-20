@@ -1,6 +1,7 @@
 """Lokaler Webserver: liefert die Oberfläche und die API. Lauscht nur auf 127.0.0.1."""
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -457,11 +458,22 @@ def stimmen_liste():
 
 
 @app.post("/api/stimmen/pruefen")
-async def stimme_pruefen(datei: UploadFile = File(...)):
+async def stimme_pruefen(dateien: list[UploadFile] = File(...)):
+    """Eine oder mehrere Aufnahmen; die App stellt daraus selbst die Klonprobe zusammen."""
     try:
-        return stimmen.pruefe_aufnahme(await datei.read(), datei.filename or "")
+        gelesen = [(await d.read(), d.filename or "") for d in dateien]
+        return await asyncio.to_thread(stimmen.pruefe_aufnahmen, gelesen)
     except stimmen.StimmenError as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+@app.get("/api/stimmen/eingang/{marke}")
+def stimme_eingang(marke: str):
+    """Die zusammengestellte Klonprobe zum Anhören, bevor sie geklont wird."""
+    try:
+        return FileResponse(stimmen.eingang_wav(marke), media_type="audio/wav")
+    except KeyError:
+        raise HTTPException(404, "Die Probe ist nicht mehr da. Bitte die Aufnahmen noch einmal auswählen.") from None
 
 
 class KlonIn(BaseModel):
@@ -489,12 +501,17 @@ def stimme_klonen(body: KlonIn):
     except KeyError:
         raise HTTPException(404, "Die Aufnahme ist nicht mehr da. Bitte noch einmal auswählen.") from None
     _busy_check()
+    info = stimmen.eingang_info(body.marke)
+    # Zusammengestellte Proben haben keinen Wortlaut; die lokale Stimme braucht einen, der genau passt
+    wortlaut = body.wortlaut if info.get("wortlaut_passt", True) else ""
+    herkunft = f"Aus {info['dateien']} Aufnahmen zusammengestellt" if info.get("dateien", 1) > 1 else "Aufnahme"
     try:
-        s = stimmen.anlegen(body.name, "klon", wav, body.wortlaut, herkunft="Aufnahme", geschlecht=body.geschlecht if body.geschlecht in ("f", "m") else "",
+        s = stimmen.anlegen(body.name, "klon", wav, wortlaut, herkunft=herkunft, geschlecht=body.geschlecht if body.geschlecht in ("f", "m") else "",
                             einwilligung={"bestaetigt": True, "zeit": time.strftime("%Y-%m-%dT%H:%M:%S")})
     except stimmen.StimmenError as exc:
         raise HTTPException(422, str(exc)) from None
     wav.unlink(missing_ok=True)
+    wav.with_suffix(".json").unlink(missing_ok=True)
     return {"stimme": stimmen.oeffentlich(s), "auftrag": _cloud_auftrag(s["kennung"])}
 
 
