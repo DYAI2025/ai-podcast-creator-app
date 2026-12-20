@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from . import regie
+
 FORMATS: dict[str, dict] = {
     "kritisch": {
         "label": "Kritisch auseinandersetzen",
@@ -114,6 +116,11 @@ JONAS: neugierig-skeptisch, genau, trockener Humor. Er will es wirklich wissen, 
 Die beiden kennen sich lange und mögen sich. Gerade deshalb schonen sie sich nicht: Sie fallen sich ins Wort, ziehen sich auf, widersprechen direkt und nehmen einander ernst."""
 
 
+TAGS_DE = '\n\nTAGS FÜR DIE STIMME: Zusätzlich zur Regie kannst du im Feld "stimme" denselben Beitrag mit Tags zurückgeben, nach dem Schema der Qwen-Stimme. Der Wortlaut bleibt Zeichen für Zeichen gleich wie in "text"; du fügst nur Tags in eckigen Klammern ein, klein geschrieben, genau so geschrieben wie hier. Steuer-Tags stehen vor dem Text, dessen Ton sie setzen, und gelten bis zum nächsten Steuer-Tag: {steuer}. Geräusch-Tags setzen an ihrer Stelle ein Geräusch und stehen an einer natürlichen Stelle mitten im Beitrag, nie am Ende: {geraeusch}. Beispiele: "[curious]Moment. Weniger ist schlecht?" oder "Das hat er wirklich gesagt. [giggles]Ich konnte es nicht glauben." Pro Beitrag höchstens ein Steuer-Tag am Anfang und ein Wechsel, höchstens ein Geräusch-Tag, Geräusche insgesamt in höchstens jedem fünften Beitrag. Tags verstärken, was der Text schon sagt; sie ersetzen ihn nicht. Andere Tags gibt es nicht. Wo kein Tag passt, bleibt "stimme" leer.'.format(
+    steuer=", ".join(f"[{t}]" for t in regie.TAGS_STEUERUNG), geraeusch=", ".join(f"[{t}]" for t in regie.TAGS_GERAEUSCH)
+)
+
+
 def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool, regie_de: bool = False) -> str:
     f = FORMATS[fmt]
     fact_lines = "\n".join(f'{x["id"]}: {x["aussage"]}' for x in facts) or "(keine)"
@@ -132,6 +139,7 @@ def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words:
         'zwei gleiche Anweisungen hintereinander gibt es nicht. Der Grundton bleibt ein echtes Gespräch am Tisch, nicht Bühne und nicht Werbung: '
         'Gefühl ja, Übertreibung nein. Mehr Nachdruck ("Bestimmt, lässt nicht locker.") nur an den Stellen mit Spannung 4 oder 5. '
         'Keine Wörter wie begeistert, euphorisch, dramatisch, übertrieben, laut oder schreiend.'
+        + TAGS_DE
         if regie_de
         else 'Gib jedem Beitrag im Feld "regie" eine kurze englische Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amused, quick, teasing." oder "Quiet, serious, slowing down.". Wechsle die Regie mit der Stimmung des Beats.'
     )
@@ -164,7 +172,7 @@ SO KLINGT ES NACH ZWEI MENSCHEN:
 - Reibung: Die beiden sind nicht ständig einer Meinung. Zustimmung muss man sich verdienen: Auf eine Behauptung folgt öfter „Woher weißt du das?“, „Das reicht mir nicht“ oder ein Gegenbeispiel als ein „Stimmt“. Bestätigungsfloskeln wie „Genau“, „Absolut“, „Guter Punkt“ kommen höchstens zweimal in der ganzen Folge vor.
 - Die Hörer sind dabei: Sprich sie direkt mit du an, am Anfang, an Wendepunkten und am Schluss. Stell ihnen Fragen, lass sie raten, bevor die Auflösung kommt, und sag ihnen, worauf sie gleich achten sollen.
 - Spannung: Halte dich an die Spannungswerte im Storyboard. Wirf Fragen auf, bevor du sie beantwortest. Setz vor Themenwechseln einen kleinen Cliffhanger. Der Wendepunkt muss hörbar sein: Einer der beiden ändert dort erkennbar seine Einschätzung.
-- Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und kurze Sätze, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen.
+- Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und kurze Sätze, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen; Tags stehen nur im Feld „stimme“.
 - Fürs Ohr geschrieben, nicht fürs Auge: ein Gedanke pro Satz, die meisten Sätze unter fünfzehn Wörtern, kein Satz über fünfundzwanzig. Keine Schachtelsätze, keine Einschübe zwischen Subjekt und Verb, keine Aufzählungslisten, keine Abkürzungen.
 - Das wichtige Wort ans Satzende: Im Deutschen landet die Betonung von selbst am Ende des Satzes. Stell das Wort, auf das es ankommt, also nach hinten, und lass danach nichts Unwichtiges mehr folgen. Lieber „Dem See fehlt etwas: Nährstoffe.“ als „Nährstoffe fehlen dem See, wie man inzwischen weiß.“ Eine Pointe bekommt einen eigenen kurzen Satz.
 - Sprechsprache: gelegentlich „na ja“, „okay“, „warte mal“, aber sparsam. Zahlen und Einheiten so ausschreiben, wie man sie spricht („siebzehn Millionen“, „Prozent“, „zum Beispiel“). Fachwörter beim ersten Mal erklären.
@@ -176,8 +184,8 @@ REGIE FÜR DIE STIMME: {regie}
 AUSGABE, genau dieses JSON-Schema:
 {{
   "turns": [
-    {{"sprecher": "MARA", "text": "…", "regie": "…", "beat": 1, "fakten": ["F3"]}},
-    {{"sprecher": "JONAS", "text": "…", "regie": "…", "beat": 1, "fakten": []}}
+    {{"sprecher": "MARA", "text": "…", "stimme": "[…]… oder leer", "regie": "…", "beat": 1, "fakten": ["F3"]}},
+    {{"sprecher": "JONAS", "text": "…", "stimme": "", "regie": "…", "beat": 1, "fakten": []}}
   ]
 }}
 "fakten" nennt die IDs der Tatsachen, die in diesem Beitrag ausgesprochen werden; bei reinen Reaktionen, Fragen und Überleitungen bleibt die Liste leer."""

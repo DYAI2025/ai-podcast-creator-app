@@ -643,3 +643,140 @@ def test_ausreisser_wird_mit_anderer_anweisung_neu_gesprochen(tmp_path):
     w = Stimme({"Grund. Regie.": 2.0})
     render.synth_line(w, text, "x", "Grund. Regie.", "German", out, ("Grund.", ""))
     assert w.gehoert == ["Grund. Regie."]
+
+
+def test_tags_nur_nach_schema_und_mit_gleichem_wortlaut():
+    """Tags laut Alibaba-Doku (Qwen-Audio 3.x): nur bekannte, der Wortlaut ohne Tags bleibt Zeichen für Zeichen gleich."""
+    from podcreator import regie
+
+    text = "Moment. Weniger ist schlecht?"
+    assert regie.tags_pruefen("[amazed]Moment. Weniger ist schlecht?", text) == "[amazed]Moment. Weniger ist schlecht?"
+    assert regie.tags_pruefen("[amazed] Moment. [laughing] Weniger ist schlecht?", text) == "[amazed] Moment. [laughing] Weniger ist schlecht?"
+    assert regie.tags_pruefen("[shouting]Moment. Weniger ist schlecht?", text) == "", "nicht in unserer Liste"
+    assert regie.tags_pruefen("[erstaunt]Moment. Weniger ist schlecht?", text) == "", "erfundener Tag"
+    assert regie.tags_pruefen("[amazed]Moment. Weniger ist richtig schlecht?", text) == "", "Wortlaut geändert"
+    assert regie.tags_pruefen("Moment. Weniger ist schlecht? [laughing]", text) == "", "Geräusch am Ende fällt weg, dann bleibt kein Tag"
+    assert regie.tags_pruefen("[serious]Moment. [sighing]Weniger ist schlecht? [laughing]", text) == "[serious]Moment. [sighing]Weniger ist schlecht?"
+    assert regie.tags_pruefen("[serious]Moment. [sighing]Weniger ist schlecht?", text, geraeusche=False) == "[serious]Moment. Weniger ist schlecht?"
+    assert regie.tags_pruefen("[sighing]Moment. [gasp]Weniger ist schlecht?", text) == "[sighing]Moment. Weniger ist schlecht?", "höchstens ein Geräusch"
+    assert regie.tags_pruefen("[serious][sad]Moment. Weniger ist schlecht?", text) == "[serious]Moment. Weniger ist schlecht?"
+    assert regie.tags_pruefen("", text) == "" and regie.tags_pruefen(text, text) == ""
+    assert regie.tags_fortfuehren(["[serious]A. B.", "C. [curious]D.", "E."]) == ["[serious]A. B.", "[serious]C. [curious]D.", "[curious]E."]
+
+
+def test_drehbuch_tags_werden_geprueft_und_geraeusche_begrenzt():
+    from podcreator import scriptgen
+
+    roh = [
+        {"sprecher": "MARA", "text": "Das hat er wirklich gesagt. Ich konnte es nicht glauben.", "stimme": "Das hat er wirklich gesagt. [giggles]Ich konnte es nicht glauben."},
+        {"sprecher": "JONAS", "text": "Ernsthaft?", "stimme": "[amazed]Ernsthaft?"},
+        {"sprecher": "MARA", "text": "Ja. Ganz ernsthaft.", "stimme": "[laughing]Ja. Ganz ernsthaft."},  # zweites Geräusch: zu viel bei vier Beiträgen
+        {"sprecher": "JONAS", "text": "Dann weiter.", "stimme": "[serious]Dann geht es weiter."},  # Wortlaut weicht ab
+    ]
+    turns = scriptgen.clean_turns(roh, set())
+    assert [t["stimme"] for t in turns] == [
+        "Das hat er wirklich gesagt. [giggles]Ich konnte es nicht glauben.",
+        "[amazed]Ernsthaft?",
+        "",  # das Lachen fällt weg, weil das eine Geräusch schon vergeben ist
+        "",
+    ]
+
+
+def test_tags_gehen_nur_an_stimmen_die_sie_kennen(monkeypatch):
+    """Lerche (qwen-audio-3.1) bekommt den Text mit Tags, Lenn (qwen3-tts-flash) nie. Beim Teilen wandert der Steuer-Tag mit."""
+    import numpy as np
+
+    from podcreator import library, render, tts
+
+    gesendet = []
+
+    class Attrappe:
+        parallel, load_s = 1, 0.0
+
+        def close(self):
+            pass
+
+    def fake_synth(worker, text, speaker, instruct, language, out, ersatz=()):
+        gesendet.append((speaker, text, ersatz))
+        audio.write_wav(out, np.full(int(24000 * 0.068 * len(text)), 0.1, dtype=np.float32), 24000)
+        return {"ok": True, "audio_s": 0.068 * len(text), "proc_s": 0.0}
+
+    monkeypatch.setattr(tts, "get_worker", lambda s: Attrappe())
+    monkeypatch.setattr(render, "synth_line", fake_synth)
+    teil1 = "Der Bodensee ist ein großer See im Süden. " * 8  # über 300 Zeichen: wird geteilt
+    teil2 = "Und am Ende steht ein Wort, auf das es ankommt: Phosphor."
+    settings = {**config.load_settings(), "tts_engine": "dashscope"}
+    for stimme in ("lerche", "lenn"):
+        gesendet.clear()
+        vorleser = {"name": "Vorleser", "cloud_voice": stimme, "local_voice": "jonas", "speaker": "ryan", "cloud_rate": 1.0, "persona_de": "Ruhig vorlesen.", "persona": "", "stil": ""}
+        ep = library.create_lesung("Test", teil1 + teil2, vorleser)
+        ep["turns"][0]["stimme"] = "[serious]" + ep["turns"][0]["text"]
+        ep["regie_sprache"] = "de"
+        library.store(ep)
+        render.render(ep["id"], settings, lambda m: None, lambda *a: None, lambda: False)
+        texte = [t for _, t, _ in gesendet]
+        assert len(texte) == 2, texte
+        if stimme == "lerche":
+            assert texte[0].startswith("[serious]") and texte[1].startswith("[serious]"), "Steuer-Tag gilt auch im zweiten Stück"
+            assert gesendet[0][2][0][0] == texte[0][len("[serious]"):], "erster Ersatz: derselbe Text ohne Tags"
+        else:
+            assert not any("[" in t for t in texte)
+        from podcreator import regie
+
+        assert "".join(regie.ohne_tags(t) for t in texte).replace(" ", "") == (teil1 + teil2).replace(" ", ""), "Wortlaut unverändert"
+        library.delete(ep["id"])
+    # Tags, deren Wortlaut nicht mehr zum Text passt (Text später geändert), werden nicht gesendet
+    gesendet.clear()
+    vorleser = {"name": "Vorleser", "cloud_voice": "lerche", "local_voice": "jonas", "speaker": "ryan", "cloud_rate": 1.0, "persona_de": "", "persona": "", "stil": ""}
+    ep = library.create_lesung("Test", "Ein kurzer Satz.", vorleser)
+    ep["turns"][0]["stimme"] = "[sad]Ein anderer Satz."
+    library.store(ep)
+    render.render(ep["id"], settings, lambda m: None, lambda *a: None, lambda: False)
+    assert [t for _, t, _ in gesendet] == ["Ein kurzer Satz."]
+    library.delete(ep["id"])
+
+
+def test_ausreisser_mit_tags_faellt_auf_den_text_ohne_tags_zurueck(tmp_path):
+    import numpy as np
+
+    from podcreator import render
+
+    class Stimme:
+        def __init__(self, laengen):
+            self.laengen, self.gehoert = laengen, []
+
+        def synth(self, text, speaker, instruct, language, out):
+            self.gehoert.append(text)
+            dauer = self.laengen.get(text, 2.0)
+            audio.write_wav(out, np.full(int(24000 * dauer), 0.1, dtype=np.float32), 24000)
+            return {"ok": True, "audio_s": dauer, "proc_s": 0.0}
+
+    sauber, getaggt, out = "Moment. Weniger ist schlecht?", "[amazed]Moment. [laughing]Weniger ist schlecht?", str(tmp_path / "z.wav")
+    w = Stimme({getaggt: 118.0, sauber: 2.1})
+    res = render.synth_line(w, getaggt, "x", "Grund. Regie.", "German", out, ((sauber, "Grund. Regie."), (sauber, "Grund."), (sauber, "")))
+    assert w.gehoert == [getaggt, getaggt, sauber] and res["audio_s"] == 2.1
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["z.wav"]
+    # ein Lachen verlängert die Zeile: drei Sekunden mit Tags sind noch plausibel, kein Neusprechen
+    w = Stimme({getaggt: 3.4})
+    render.synth_line(w, getaggt, "x", "Grund. Regie.", "German", out, ((sauber, "Grund. Regie."),))
+    assert w.gehoert == [getaggt]
+
+
+def test_vorlesen_setzt_nur_einen_ton_tag_vorn(monkeypatch):
+    from podcreator import scriptgen, vorlesen
+
+    turns = [{"text": t} for t in ("Erster Abschnitt.", "Zweiter Abschnitt.", "Dritter Abschnitt.", "Vierter Abschnitt.", "Fünfter Abschnitt.")]
+    antwort = {"regie": [
+        {"nr": 1, "anweisung": "Ruhig.", "ton": "serious"},
+        {"nr": 2, "anweisung": "Leise.", "ton": "[whispers]"},
+        {"nr": 3, "anweisung": "Laut.", "ton": "shouting"},  # nicht in der Liste
+        {"nr": 4, "anweisung": "Heiter.", "ton": "laughing"},  # Geräusch: setzt das Vorlesen nie
+        {"nr": 5, "anweisung": "Normal."},
+    ]}
+    monkeypatch.setattr(scriptgen, "_ask_json", lambda *a, **k: (antwort, {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0}))
+    monkeypatch.setattr(llm, "status", lambda s: {"ready": True})
+    vorher = [t["text"] for t in turns]
+    vorlesen.plane_betonung(turns, "", {}, lambda m: None, lambda f: None, lambda: False)
+    assert [t["stimme"] for t in turns] == ["[serious]Erster Abschnitt.", "[whispers]Zweiter Abschnitt.", "", "", ""]
+    assert [t["text"] for t in turns] == vorher, "Wortlaut unverändert"
+    assert "ton" in vorlesen.REGIE_SYSTEM and "[" not in vorlesen.REGIE_SYSTEM

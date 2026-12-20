@@ -52,9 +52,18 @@ def _clean_line(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def _clean_stimme(text: str) -> str:
+    """Wie _clean_line, aber die Tags in eckigen Klammern bleiben stehen."""
+    t = re.sub(r"[*_#`]+", "", str(text or "")).replace("…", "...")
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
     turns = []
-    for t in raw_turns or []:
+    raw_turns = [t for t in (raw_turns or []) if isinstance(t, dict)]
+    max_geraeusche = max(1, len(raw_turns) // 5)  # Geräusche höchstens in jedem fünften Beitrag
+    n_geraeusche = 0
+    for t in raw_turns:
         if not isinstance(t, dict):
             continue
         sp = str(t.get("sprecher") or "").strip().upper()
@@ -67,10 +76,13 @@ def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
             beat = int(t.get("beat") or 0)
         except (TypeError, ValueError):
             beat = 0
+        stimme = regie.tags_pruefen(_clean_stimme(t.get("stimme")), text, geraeusche=n_geraeusche < max_geraeusche)
+        n_geraeusche += regie.geraeusche_in(stimme)
         turns.append(
             {
                 "sprecher": sp,
                 "text": text,
+                "stimme": stimme,
                 "regie": regie.fuer_stimme(_clean_line(t.get("regie")), text),
                 "beat": beat,
                 "fakten": [str(x) for x in (t.get("fakten") or []) if str(x) in valid_fact_ids],
