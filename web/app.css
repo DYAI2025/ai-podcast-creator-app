@@ -326,3 +326,15 @@ textarea.lesen-text { min-height: 300px; line-height: 1.55; }
 .lampe--fehlt i { border-color: #fff; }
 
 .variante { grid-column: 1 / -1; margin-top: 10px; padding: 12px; border: 1px dashed var(--asche); }
+
+/* ---------- Feinschnitt einer Lesung ---------- */
+.fein__palette { position: sticky; top: 0; z-index: 2; background: var(--russ); padding: 8px 0; border-bottom: 1px solid var(--linie); margin-bottom: 10px; }
+.fein__palette .reihe { gap: 6px; margin: 4px 0; }
+.fein__palette .leise { min-width: 72px; }
+.fein__liste { list-style: none; margin: 0; padding: 0; }
+.fein__liste li { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px dashed var(--linie); }
+.fein__liste li > b { color: var(--asche); font-weight: 400; padding-top: 6px; }
+.fein__liste li.ist-titel .fein__text { color: var(--glut); font-weight: 600; }
+.fein__text { width: 100%; resize: vertical; margin-bottom: 6px; }
+.fein__liste p { margin: 2px 0 0; }
+.fein__fehler { color: var(--glut); background: var(--rost); padding: 1px 5px; }

@@ -131,6 +131,16 @@ def tags_pruefen(getaggt: str, text: str, geraeusche: bool = True, max_geraeusch
     return r
 
 
+def tags_fehler(getaggt: str, text: str) -> str:
+    """Erklärt, warum eine von Hand getaggte Fassung nicht passt; leer, wenn sie passt."""
+    fremd = [m.group(0) for m in re.finditer(r"\[([^\[\]]*)\]", getaggt or "") if m.group(1) not in TAGS_STEUERUNG + TAGS_GERAEUSCH]
+    if fremd:
+        return "Diese Tags kennt die Stimme nicht: " + ", ".join(dict.fromkeys(fremd)) + "."
+    if not _gleich(ohne_tags(getaggt), text):
+        return "Der Wortlaut weicht vom Text ab. Es dürfen nur Tags dazukommen."
+    return ""
+
+
 def geraeusche_in(text: str) -> int:
     return sum(1 for m in _TAG.finditer(text or "") if m.group(1) in TAGS_GERAEUSCH)
 

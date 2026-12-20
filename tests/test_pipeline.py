@@ -868,3 +868,91 @@ def test_vorlesen_setzt_nur_einen_ton_tag_vorn(monkeypatch):
     assert [t["stimme"] for t in turns] == ["[serious]Erster Abschnitt.", "[whispers]Zweiter Abschnitt.", "", "", ""]
     assert [t["text"] for t in turns] == vorher, "Wortlaut unverändert"
     assert "ton" in vorlesen.REGIE_SYSTEM and "[" not in vorlesen.REGIE_SYSTEM
+
+
+def test_feinschnitt_einer_lesung_tags_und_regie_von_hand(monkeypatch):
+    """Vorschlag ohne Vertonung, dann Tags und Regie je Abschnitt von Hand, dann vertonen. Der Wortlaut bleibt gesperrt."""
+    import io
+    import wave
+
+    from podcreator import cloud_tts, vorlesen
+
+    sent = []
+
+    def fake_llm(system, user, max_tokens, settings, on_progress=None):
+        n = user.count("\n[") + (1 if user.startswith("[") else 0)
+        regie = [{"nr": i, "anweisung": f"Ruhig, Abschnitt {i}.", "ton": "serious" if i == 2 else ""} for i in range(1, n + 1)]
+        return {"text": json.dumps({"regie": regie}), "input_tokens": 10, "output_tokens": 10, "backend": "api", "cost_usd": 0.0}
+
+    def fake_post(url, body, key):
+        sent.append(body)
+        return 200, {"output": {"audio": {"url": f"https://example.invalid/{len(body['input']['text'])}.wav"}}}
+
+    def fake_get(url):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            w.writeframes(b"\x00\x10" * int(24000 * int(url.rsplit("/", 1)[1].split(".")[0]) * 0.068))
+        return 200, buf.getvalue()
+
+    monkeypatch.setattr(llm, "complete", fake_llm)
+    monkeypatch.setattr(llm, "status", lambda s: {"ready": True, "name": "Test", "model": "test", "keys": {}})
+    monkeypatch.setattr(cloud_tts, "_post_json", fake_post)
+    monkeypatch.setattr(cloud_tts, "_get_bytes", fake_get)
+    monkeypatch.setattr(cloud_tts.keychain, "read", lambda service: "geheim")
+    config.save_settings({"tts_engine": "dashscope"})
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+
+    def warte(job):
+        for _ in range(200):
+            job = c.get(f"/api/jobs/{job['id']}").json()
+            if job["status"] not in ("wartet", "laeuft"):
+                return job
+            time.sleep(0.1)
+        return job
+
+    assert c.post("/api/vorlesen", json={"text": LESETEXT, "cloud_voice": "lenn", "feinschnitt": True}).status_code == 422, "Lenn kennt keine Tags"
+    job = warte(c.post("/api/vorlesen", json={"text": LESETEXT, "cloud_voice": "lerche", "feinschnitt": True}).json())
+    assert job["status"] == "fertig", job
+    assert job["params"]["nur_planen"] is True, "die Oberfläche erkennt daran den Vorschlag"
+    assert sent == [], "der Vorschlag kostet keine Vertonung"
+    ep = c.get(f"/api/podcasts/{job['result']['episode_id']}").json()
+    assert not ep.get("audio") and ep["turns"][1]["stimme"] == "[serious]" + ep["turns"][1]["text"] and ep["turns"][0]["regie"] == "Ruhig, Abschnitt 1."
+    texte = [t["text"] for t in ep["turns"]]
+    assert texte == [t["text"] for t in vorlesen.gliedern(LESETEXT)]
+
+    eingabe = [{"regie": t["regie"], "stimme": t["stimme"]} for t in ep["turns"]]
+    satz = texte[1]
+    mitte = satz.index(". ") + 2
+    eingabe[1] = {"regie": "Staunend, Betonung auf «Trinkwasser».", "stimme": f"[amazed]{satz[:mitte]}[laughing]{satz[mitte:]}"}
+    falsch = [dict(x) for x in eingabe]
+    falsch[2] = {"regie": "", "stimme": "[sad]" + texte[2] + " Und noch ein Satz."}
+    r = c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": falsch})
+    assert r.status_code == 422 and "Abschnitt 3" in r.json()["detail"] and "Wortlaut" in r.json()["detail"]
+    falsch[2] = {"regie": "", "stimme": "[shouting]" + texte[2]}
+    r = c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": falsch})
+    assert r.status_code == 422 and "[shouting]" in r.json()["detail"]
+    assert c.get(f"/api/podcasts/{ep['id']}").json()["turns"][1]["stimme"] == "[serious]" + satz, "bei Fehlern wird nichts übernommen"
+    assert c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": eingabe[:2]}).status_code == 422
+
+    r = c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": eingabe})
+    assert r.status_code == 200, r.text
+    gespeichert = c.get(f"/api/podcasts/{ep['id']}").json()
+    assert [t["text"] for t in gespeichert["turns"]] == texte, "Wortlaut unverändert"
+    assert gespeichert["turns"][1]["stimme"] == eingabe[1]["stimme"] and gespeichert["turns"][1]["regie"] == "Staunend, Betonung auf «Trinkwasser»."
+
+    job = warte(c.post(f"/api/podcasts/{ep['id']}/render").json())
+    assert job["status"] == "fertig", job
+    by_text = {b["input"]["text"]: b["input"].get("instruction", "") for b in sent}
+    assert eingabe[1]["stimme"] in by_text and by_text[eingabe[1]["stimme"]].endswith("Staunend, Betonung auf «Trinkwasser».")
+    assert c.get(f"/api/podcasts/{ep['id']}").json()["audio"]
+    c.delete(f"/api/podcasts/{ep['id']}")
+    config.save_settings({"tts_engine": "mock", "vorlesen": {"stil": "", "cloud_voice": "xunanchuan"}})
+
+
+def test_tags_fehler_erklaert_den_grund():
+    from podcreator import regie
+
+    assert regie.tags_fehler("[serious]Ja.", "Ja.") == ""
+    assert "[Serious]" in regie.tags_fehler("[Serious]Ja.", "Ja.")
+    assert "Wortlaut" in regie.tags_fehler("[serious]Nein.", "Ja.")

@@ -147,6 +147,40 @@ def regie_auftrag(abschnitte: list[str], stil: str) -> str:
     )
 
 
+MAX_GERAEUSCHE_JE_ABSCHNITT = 3  # von Hand gesetzt; der Ausreißer-Schutz beim Vertonen gilt trotzdem
+
+
+def abschnitte_uebernehmen(turns: list[dict], eingaben: list[dict]) -> dict:
+    """Übernimmt Regie und Tags, die im Feinschnitt je Abschnitt gesetzt wurden. Der Text der Abschnitte bleibt unangetastet.
+
+    Passt ein Abschnitt nicht, wird nichts übernommen und "fehler" nennt die Abschnitte. "hinweise" nennt Abschnitte,
+    deren Eingabe gekürzt wurde (Tag am Ende, Tag direkt nach Tag, zu viele Geräusche, Geräusch-Wörter in der Regie)."""
+    if len(eingaben) != len(turns):
+        raise ValueError(f"Erwartet {len(turns)} Abschnitte, gekommen sind {len(eingaben)}.")
+    fehler, hinweise, neu = [], [], []
+    for i, (t, e) in enumerate(zip(turns, eingaben), 1):
+        roh = re.sub(r"\s+", " ", str(e.get("stimme") or "")).strip()
+        stimme = ""
+        if roh:
+            grund = regie.tags_fehler(roh, t["text"])
+            if grund:
+                fehler.append(f"Abschnitt {i}: {grund}")
+                continue
+            stimme = regie.tags_pruefen(roh, t["text"], max_geraeusche=MAX_GERAEUSCHE_JE_ABSCHNITT)
+            if regie.ohne_tags(roh) != roh and stimme != roh:
+                hinweise.append(i)
+        roh_regie = re.sub(r"\s+", " ", str(e.get("regie") or "")).strip()
+        anweisung = regie.fuer_stimme(roh_regie, t["text"])
+        if roh_regie and anweisung != roh_regie and i not in hinweise:
+            hinweise.append(i)
+        neu.append((stimme, anweisung))
+    if fehler:
+        return {"ok": False, "fehler": fehler, "hinweise": []}
+    for t, (stimme, anweisung) in zip(turns, neu):
+        t["stimme"], t["regie"] = stimme, anweisung
+    return {"ok": True, "fehler": [], "hinweise": hinweise}
+
+
 def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschritt, abgebrochen) -> dict:
     """Schreibt je Abschnitt eine Sprechanweisung in turn["regie"]. Der Text der Abschnitte bleibt, wie er ist."""
     from . import llm, regie, scriptgen

@@ -416,15 +416,90 @@ function vLesen() {
     </div></fieldset>
     ${stimme}
     <div class="reihe"><button class="knopf knopf--haupt" data-act="vorlesen" ${laeuft ? 'disabled' : ''}>Vorlesen lassen</button>
+      ${cloud && !ohneRegie ? `<button class="knopf" data-act="lesen-vorschlag" ${laeuft ? 'disabled' : ''}>Erst Tags und Regie ansehen</button>` : ''}
       ${laeuft ? '<span class="leise">Es läuft schon ein Auftrag.</span>' : ''}</div>
-    <div id="lauf">${vLauf()}</div>`;
+    ${cloud && !ohneRegie ? '<p class="leise klein">„Erst Tags und Regie ansehen“: Das Sprachmodell schlägt je Abschnitt einen Ton und eine Regieanweisung vor. Du siehst, setzt und änderst sie, dann wird vertont. Der Wortlaut bleibt gleich.</p>' : ''}
+    <div id="lauf">${vLauf()}</div>
+    <div id="feinschnitt">${vFeinschnitt()}</div>`;
+}
+
+// ---------- Feinschnitt einer Lesung: Tags und Regie je Abschnitt ----------
+// Gleiche Regeln wie regie.tags_fehler auf dem Server; der Server prüft beim Speichern noch einmal.
+function feinTags() { return (S.voices && S.voices.tags) || { steuerung: [], geraeusch: [] }; }
+function feinOhneTags(s) { return s.replace(/\[[a-z][a-z ]*[a-z]\]/g, ' '); }
+function feinNorm(s) { return s.replace(/\s+/g, ' ').replace(/\s+([,.;:!?…])/g, '$1').trim(); }
+function feinPruefen(a) {
+  const erlaubt = [...feinTags().steuerung, ...feinTags().geraeusch];
+  const fremd = [...new Set((a.stimme.match(/\[[^\[\]]*\]/g) || []).filter((t) => !erlaubt.includes(t.slice(1, -1))))];
+  if (fremd.length) return { ok: false, text: `Unbekannte Tags: ${fremd.join(', ')}` };
+  if (feinNorm(feinOhneTags(a.stimme)) !== feinNorm(a.text)) return { ok: false, text: 'Der Wortlaut weicht vom Text ab. Nur Tags dürfen dazukommen.' };
+  const n = (a.stimme.match(/\[[a-z][a-z ]*[a-z]\]/g) || []).length;
+  return { ok: true, text: n ? `${n} Tag${n > 1 ? 's' : ''}` : 'ohne Tags' };
+}
+function feinZeile(a, i) {
+  const p = feinPruefen(a);
+  return `<span class="${p.ok ? 'leise' : 'fein__fehler'}">${esc(p.text)}</span>`;
+}
+function vFeinschnitt() {
+  const f = S.fein;
+  if (!f) return '';
+  if (!f.abschnitte) return '<div class="lauf"><p class="leise">Vorschlag wird geplant …</p></div>';
+  const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status);
+  const t = feinTags();
+  const chips = (liste, art) => liste.map((x) => `<button class="knopf knopf--klein ${art === 'geraeusch' ? 'knopf--still' : ''}" data-act="fein-tag" data-id="${esc(x)}">[${esc(x)}]</button>`).join('');
+  const fehlerhaft = f.abschnitte.some((a) => !feinPruefen(a).ok);
+  const zeilen = f.abschnitte.map((a, i) => `
+    <li class="${a.ueberschrift ? 'ist-titel' : ''}">
+      <b>${i + 1}</b>
+      <div>
+        <textarea class="fein__text" data-fein-stimme="${i}" rows="${Math.min(8, Math.max(2, Math.ceil(a.stimme.length / 70)))}" spellcheck="false">${esc(a.stimme)}</textarea>
+        <div class="reihe reihe--feld"><input type="text" data-fein-regie="${i}" maxlength="200" value="${esc(a.regie)}" placeholder="Regie, z. B. ruhig, Betonung auf «Wort»">
+          <button class="knopf knopf--klein knopf--still" data-act="fein-ohne" data-id="${i}" title="Tags dieses Abschnitts entfernen">ohne Tags</button></div>
+        <p class="klein" id="fein-check-${i}">${feinZeile(a, i)}${(f.hinweise || []).includes(i + 1) ? ' <span class="leise">· beim Speichern angepasst</span>' : ''}</p>
+      </div>
+    </li>`).join('');
+  return `
+    <div class="lauf fein">
+      <h3>Feinschnitt: Tags und Regie je Abschnitt</h3>
+      <p class="klein">In das Textfeld eines Abschnitts klicken, dann einen Tag wählen: Er landet an der Schreibmarke. Ton-Tags gelten bis zum nächsten Ton-Tag, Geräusche erklingen an ihrer Stelle, nie am Ende eines Abschnitts. Der Wortlaut selbst bleibt gesperrt. Beim Vertonen werden nur geänderte Abschnitte neu gesprochen.</p>
+      <div class="fein__palette">
+        <div class="reihe klein"><span class="leise">Ton</span>${chips(t.steuerung, 'steuerung')}</div>
+        <div class="reihe klein"><span class="leise">Geräusch</span>${chips(t.geraeusch, 'geraeusch')}</div>
+      </div>
+      <ol class="fein__liste">${zeilen}</ol>
+      <div class="reihe">
+        <button class="knopf knopf--haupt" data-act="fein-vertonen" ${laeuft || fehlerhaft ? 'disabled' : ''}>Speichern und vertonen</button>
+        <button class="knopf" data-act="fein-speichern" ${laeuft || fehlerhaft ? 'disabled' : ''}>Nur speichern</button>
+        <button class="knopf knopf--still" data-act="fein-zu">Schließen</button>
+        ${fehlerhaft ? '<span class="fein__fehler klein">Erst die markierten Abschnitte korrigieren.</span>' : ''}
+      </div>
+    </div>`;
+}
+async function feinLaden(id) {
+  const ep = await api(`/api/podcasts/${id}`);
+  S.fein = { id, hinweise: [], abschnitte: (ep.turns || []).map((t) => ({ text: t.text, regie: t.regie || '', stimme: t.stimme || t.text, ueberschrift: t.abschnitt === 'ueberschrift' })) };
+  if (S.view === 'generator') { zeichne(); const box = $('#feinschnitt'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+}
+function feinKnoepfe() {
+  const box = $('#feinschnitt');
+  if (!box || !S.fein || !S.fein.abschnitte) return;
+  const fehlerhaft = S.fein.abschnitte.some((a) => !feinPruefen(a).ok);
+  const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status);
+  ['fein-vertonen', 'fein-speichern'].forEach((k) => { const b = $(`[data-act="${k}"]`, box); if (b) b.disabled = laeuft || fehlerhaft; });
+}
+async function feinSpeichern() {
+  const f = S.fein;
+  const r = await api(`/api/podcasts/${f.id}/abschnitte`, { method: 'PUT', json: { abschnitte: f.abschnitte.map((a) => ({ regie: a.regie, stimme: feinNorm(a.stimme) === feinNorm(a.text) ? '' : a.stimme })) } });
+  r.abschnitte.forEach((x, i) => { f.abschnitte[i].regie = x.regie; f.abschnitte[i].stimme = x.stimme || f.abschnitte[i].text; });
+  f.hinweise = r.hinweise || [];
+  return r;
 }
 
 function vLauf() {
   const j = S.job;
   if (!j || nebenbei(j)) return S.resultId ? vErgebnis() : '';
   const aktiv = ['wartet', 'laeuft'].includes(j.status);
-  const liste = j.kind === 'generieren' ? STUFEN : j.kind === 'vorlesen' && j.params.betonung ? [['betonung', 'Betonung planen'], ...STUFEN.slice(4)] : STUFEN.slice(4);
+  const liste = j.kind === 'generieren' ? STUFEN : j.kind === 'vorlesen' && j.params.nur_planen ? [['betonung', 'Tags und Regie vorschlagen']] : j.kind === 'vorlesen' && j.params.betonung ? [['betonung', 'Betonung planen'], ...STUFEN.slice(4)] : STUFEN.slice(4);
   const idx = liste.findIndex(([k]) => k === j.stage);
   const stufen = liste.map(([k, label], i) => {
     const cls = j.status === 'fertig' || i < idx ? 'ist-fertig' : i === idx && aktiv ? 'ist-aktiv' : '';
@@ -461,6 +536,7 @@ function vErgebnis() {
         ${p.status === 'entwurf' ? `<button class="knopf knopf--haupt" data-act="speichern" data-id="${p.id}">Im Archiv speichern</button>` : ''}
         <button class="knopf" data-act="laden" data-id="${p.id}">${fertig ? 'Im Player anhören' : p.art === 'vorlesen' ? 'Text ansehen' : 'Skript ansehen'}</button>
         ${fertig ? '' : `<button class="knopf" data-act="vertonen" data-id="${p.id}">Jetzt vertonen</button>`}
+        ${p.art === 'vorlesen' && (!S.status || S.status.tts.engine !== 'mlx_clone') && !(S.fein && S.fein.id === p.id) ? `<button class="knopf" data-act="fein-oeffnen" data-id="${p.id}">Tags und Regie anpassen</button>` : ''}
         ${p.status === 'entwurf' ? `<button class="knopf knopf--still" data-act="podcast-loeschen" data-id="${p.id}">Verwerfen</button>` : ''}
       </div>
     </div>`;
@@ -523,6 +599,12 @@ async function auftragZuEnde(j) {
   }
   await ladePodcasts();
   if (j.result && j.result.episode_id) S.resultId = j.result.episode_id;
+  if (j.kind === 'vorlesen' && j.params.nur_planen) {
+    if (j.status === 'fertig') { sag('Vorschlag steht. Tags und Regie jetzt ansehen und anpassen.'); await feinLaden(j.result.episode_id); }
+    else { if (j.status === 'fehler') sag(j.error, true); S.fein = null; if (S.view === 'generator') zeichne(); }
+    return;
+  }
+  feinKnoepfe();
   if (j.status === 'fertig') {
     const p = S.podcasts.find((x) => x.id === S.resultId);
     sag(`${p && p.art === 'vorlesen' ? 'Lesung' : 'Sendung'} fertig: ${p ? p.titel : ''}`);
@@ -837,6 +919,46 @@ const AKTION = {
       $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) { fehler(e); }
   },
+  'lesen-vorschlag': async () => {
+    const l = lesenStand();
+    if (!l.text.trim()) { sag('Füge zuerst den Text ein, der vorgelesen werden soll.', true); $('#lesen-text').focus(); return; }
+    try {
+      S.resultId = null;
+      const job = await api('/api/vorlesen', { json: { titel: l.titel, text: l.text, cloud_voice: l.cloud_voice, cloud_rate: l.cloud_rate, stil: l.stil, feinschnitt: true } });
+      S.resultId = job.result && job.result.episode_id;
+      S.fein = { id: S.resultId };
+      await ladePodcasts();
+      beobachte(job);
+      zeichne();
+      $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { fehler(e); }
+  },
+  'fein-oeffnen': async (id) => { try { S.gen.art = 'vorlesen'; await feinLaden(id); } catch (e) { fehler(e); } },
+  'fein-zu': () => { S.fein = null; zeichne(); },
+  'fein-tag': (tag) => {
+    const feld = feinFeld;
+    if (!feld || !document.body.contains(feld)) { sag('Erst in das Textfeld eines Abschnitts klicken, dann den Tag wählen.', true); return; }
+    const i = +feld.dataset.feinStimme, pos = feld.selectionStart ?? feld.value.length;
+    feld.value = `${feld.value.slice(0, pos)}[${tag}]${feld.value.slice(pos)}`;
+    feld.focus();
+    feld.selectionStart = feld.selectionEnd = pos + tag.length + 2;
+    feld.dispatchEvent(new Event('input', { bubbles: true }));
+    S.fein.abschnitte[i].stimme = feld.value;
+  },
+  'fein-ohne': (i) => { const a = S.fein.abschnitte[+i]; a.stimme = a.text; const feld = $(`[data-fein-stimme="${i}"]`); if (feld) feld.value = a.text; $(`#fein-check-${i}`).innerHTML = feinZeile(a, +i); feinKnoepfe(); },
+  'fein-speichern': async () => {
+    try { const r = await feinSpeichern(); zeichne(); sag(r.hinweise.length ? `Gespeichert. Angepasst: Abschnitt ${r.hinweise.join(', ')}.` : 'Gespeichert.'); } catch (e) { fehler(e); }
+  },
+  'fein-vertonen': async () => {
+    try {
+      await feinSpeichern();
+      S.resultId = S.fein.id;
+      const job = await api(`/api/podcasts/${S.fein.id}/render`, { method: 'POST' });
+      beobachte(job);
+      zeichne();
+      $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { fehler(e); }
+  },
   'werk-datei': () => $('#klon-datei').click(),
   'werk-probe-hoeren': (marke) => { const a = $('#probe'); a.src = `/api/stimmen/eingang/${marke}`; a.play().catch(() => {}); },
   'werk-vorlage': (id) => { const a = $('#probe'); a.src = `/api/stimmen/${id}/vorlage?v=${Date.now()}`; a.play().catch(() => {}); },
@@ -981,7 +1103,13 @@ document.addEventListener('input', (e) => {
   else if (id === 'klon-wortlaut') S.werk.klon.wortlaut = e.target.value;
   else if (id === 'entwurf-beschreibung') S.werk.entwurf.beschreibung = e.target.value;
   else if (e.target.dataset.entwurfName !== undefined) S.werk.entwuerfe[+e.target.dataset.entwurfName].name = e.target.value;
+  else if (e.target.dataset.feinStimme !== undefined && S.fein) { const i = +e.target.dataset.feinStimme, a = S.fein.abschnitte[i]; a.stimme = e.target.value; $(`#fein-check-${i}`).innerHTML = feinZeile(a, i); feinKnoepfe(); }
+  else if (e.target.dataset.feinRegie !== undefined && S.fein) S.fein.abschnitte[+e.target.dataset.feinRegie].regie = e.target.value;
 });
+// Tags landen im zuletzt benutzten Abschnitt an der Schreibmarke
+let feinFeld = null;
+const merkeFeinFeld = (e) => { if (e.target.dataset && e.target.dataset.feinStimme !== undefined) feinFeld = e.target; };
+['focusin', 'pointerdown', 'keyup', 'select'].forEach((ev) => document.addEventListener(ev, merkeFeinFeld));
 document.addEventListener('toggle', (e) => { if (e.target.id === 'mehr') S.mehr = e.target.open; }, true);
 
 document.addEventListener('submit', async (e) => {
