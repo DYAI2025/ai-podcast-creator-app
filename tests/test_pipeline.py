@@ -195,10 +195,12 @@ def test_schluessel_nur_mit_erlaubten_zeichen():
         raise AssertionError(f"angenommen: {schlecht!r}")
 
 
-def test_lokale_stimmen_nur_auf_wunsch(monkeypatch):
+def test_lokale_stimmen_nur_auf_wunsch(monkeypatch, tmp_path):
     """Ohne Bausteine und Modell gibt es keine lokale Wahl; das Laden startet nur über den eigenen Aufruf."""
     from podcreator import lokal
 
+    # Leerer Modell-Cache, damit bereits geladene lokale Stimmen auf dem Rechner das Ergebnis nicht ändern
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     c = TestClient(app, base_url="http://127.0.0.1:8765")
     z = c.get("/api/status").json()["lokal"]
     assert z["bereit"] is False and z["download_gb"] > 2
