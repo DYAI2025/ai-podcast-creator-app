@@ -71,7 +71,7 @@ def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
             {
                 "sprecher": sp,
                 "text": text,
-                "regie": regie.kuerzen(regie.betonung_pruefen(_clean_line(t.get("regie")), text)),
+                "regie": regie.fuer_stimme(_clean_line(t.get("regie")), text),
                 "beat": beat,
                 "fakten": [str(x) for x in (t.get("fakten") or []) if str(x) in valid_fact_ids],
             }

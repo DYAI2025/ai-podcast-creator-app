@@ -43,6 +43,23 @@ def betonung_pruefen(regie: str, text: str) -> str:
     return r[0].upper() + r[1:]
 
 
+# Anweisungen, die ein Geräusch oder eine Handlung verlangen („stutzt hörbar“, „lacht“), bringen die Cloud-Stimme dazu,
+# minutenlang weiterzulauten (gemessen am 20.12.2026: 118 s statt 3 s). Solche Teile fallen weg.
+_GERAEUSCH = re.compile(r"\b(?:hörbar\w*|seufz\w*|lach\w*|gelächter|räusper\w*|stutz\w*|atm\w*|atem\w*|kicher\w*|hust\w*|schnaub\w*|gähn\w*|schluchz\w*|stöhn\w*|summ\w*)", re.I)
+
+
+def ohne_geraeusche(regie: str) -> str:
+    """Entfernt die Teile der Anweisung (zwischen Kommas), die ein Geräusch oder eine Handlung beschreiben."""
+    teile = [t.strip() for t in re.split(r"[,;]", (regie or "").strip().rstrip("."))]
+    behalten = [t for t in teile if t and not _GERAEUSCH.search(t)]
+    return ", ".join(behalten) + "." if behalten else ""
+
+
+def fuer_stimme(regie: str, text: str) -> str:
+    """Die Anweisung so, wie sie an die Stimme geht: ohne Geräusche, Betonung nur auf Wörter im Text, gekürzt."""
+    return kuerzen(betonung_pruefen(ohne_geraeusche(regie), text))
+
+
 def kuerzen(regie: str, max_zeichen: int = MAX_ZEICHEN) -> str:
     """Kürzt an einer Komma- oder Wortgrenze statt mitten im Wort."""
     regie = (regie or "").strip()

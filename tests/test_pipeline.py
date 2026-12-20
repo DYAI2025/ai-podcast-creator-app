@@ -581,7 +581,7 @@ def test_betonung_gilt_nur_fuer_das_stueck_mit_dem_wort(monkeypatch):
         def close(self):
             pass
 
-    def fake_synth(worker, text, speaker, instruct, language, out):
+    def fake_synth(worker, text, speaker, instruct, language, out, ersatz=()):
         gesendet.append((text, instruct))
         audio.write_wav(out, np.full(int(24000 * 0.068 * len(text)), 0.1, dtype=np.float32), 24000)
         return {"ok": True, "audio_s": 0.068 * len(text), "proc_s": 0.0}
@@ -603,3 +603,43 @@ def test_betonung_gilt_nur_fuer_das_stueck_mit_dem_wort(monkeypatch):
     assert "Phosphor" in t2 and i2 == "Ruhig vorlesen. Sachlich, Betonung auf «Phosphor»."
     assert "".join(t for t, _ in gesendet).replace(" ", "") == (teil1 + teil2).replace(" ", ""), "Wortlaut unverändert"
     library.delete(ep["id"])
+
+
+def test_regie_ohne_geraeusche():
+    from podcreator import regie
+
+    assert regie.fuer_stimme("Stutzt hörbar, ungläubig, Betonung auf «schlecht».", "Moment. Weniger ist schlecht?") == "Ungläubig, Betonung auf «schlecht»."
+    assert regie.fuer_stimme("Locker, mit hörbarem Lächeln, kurz.", "Tschüss, bis bald.") == "Locker, kurz."
+    assert regie.fuer_stimme("Lacht kurz auf; seufzt.", "Na gut.") == ""
+    assert regie.fuer_stimme("Ruhig, ein bisschen verschmitzt, Betonung auf «nie».", "Das hat er nie gesagt.") == "Ruhig, ein bisschen verschmitzt, Betonung auf «nie»."
+
+
+def test_ausreisser_wird_mit_anderer_anweisung_neu_gesprochen(tmp_path):
+    """Gemessen am 20.12.2026: eine Zeile von drei Sekunden lief mit „Stutzt hörbar“ 118 Sekunden. Dann zählt der Ersatz."""
+    import numpy as np
+
+    from podcreator import render
+
+    class Stimme:
+        def __init__(self, laengen):
+            self.laengen, self.gehoert = laengen, []
+
+        def synth(self, text, speaker, instruct, language, out):
+            self.gehoert.append(instruct)
+            dauer = self.laengen.get(instruct, 2.0)
+            audio.write_wav(out, np.full(int(24000 * dauer), 0.1, dtype=np.float32), 24000)
+            return {"ok": True, "audio_s": dauer, "proc_s": 0.0}
+
+    text, out = "Moment. Weniger ist schlecht?", str(tmp_path / "z.wav")
+    w = Stimme({"Grund. Regie.": 118.0, "Grund.": 2.1})
+    res = render.synth_line(w, text, "x", "Grund. Regie.", "German", out, ("Grund.", ""))
+    assert w.gehoert == ["Grund. Regie.", "Grund. Regie.", "Grund."] and res["audio_s"] == 2.1
+    assert abs(audio.read_wav(out)[0].size / 24000 - 2.1) < 0.01 and sorted(p.name for p in tmp_path.iterdir()) == ["z.wav"]
+    # alle Versuche unplausibel: der mit der passendsten Länge bleibt, kein Rest im Ordner
+    w = Stimme({"Grund. Regie.": 118.0, "Grund.": 80.0, "": 30.0})
+    res = render.synth_line(w, text, "x", "Grund. Regie.", "German", out, ("Grund.", ""))
+    assert len(w.gehoert) == 4 and res["audio_s"] == 30.0 and sorted(p.name for p in tmp_path.iterdir()) == ["z.wav"]
+    # plausibel beim ersten Mal: genau ein Aufruf, keine Mehrkosten
+    w = Stimme({"Grund. Regie.": 2.0})
+    render.synth_line(w, text, "x", "Grund. Regie.", "German", out, ("Grund.", ""))
+    assert w.gehoert == ["Grund. Regie."]

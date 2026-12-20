@@ -125,7 +125,8 @@ REGIE_SYSTEM = (
     "die Haltung oder das Gefühl dahinter, das Tempo und, wo ein einzelnes Wort den Sinn trägt, genau dieses Wort in der Form "
     "„Betonung auf «Wort»“. Das Wort in «» steht genau so im Abschnitt; höchstens eins pro Abschnitt. "
     "Beispiele: „Ruhig, ein bisschen verschmitzt, Betonung auf «nie».“ oder „Nachdenklich, langsamer, lässt den Schluss wirken.“ "
-    "Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, nicht Bühne und nicht "
+    "Die Anweisung beschreibt nur, wie die Worte gesprochen werden, nie ein Geräusch oder eine Handlung: nicht „hörbar“, „lacht“, "
+    "„seufzt“, „stutzt“, „räuspert sich“, „atmet“. Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, nicht Bühne und nicht "
     "Werbung: Gefühl ja, Übertreibung nein. Mehr Nachdruck nur, wo der Text selbst zuspitzt. Keine Wörter wie begeistert, "
     "euphorisch, dramatisch, übertrieben, laut oder schreiend."
 )
@@ -163,7 +164,7 @@ def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschrit
             except (TypeError, ValueError, AttributeError):
                 continue
         for i, t in enumerate(stueck, 1):
-            t["regie"] = regie.kuerzen(regie.betonung_pruefen(je_nr.get(i, ""), t["text"]))
+            t["regie"] = regie.fuer_stimme(je_nr.get(i, ""), t["text"])
         fortschritt(min(1.0, (start + len(stueck)) / len(turns)))
     fehlt = sum(1 for t in turns if not t.get("regie"))
     if fehlt:

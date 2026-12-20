@@ -127,7 +127,7 @@ def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words:
         '(ruhig, etwas schneller, kleine Pause vor dem Schluss) und, wo ein einzelnes Wort den Sinn trägt, genau dieses Wort in der Form '
         '„Betonung auf «Wort»“. Das Wort in «» steht genau so im Text dieses Beitrags; höchstens ein betontes Wort pro Beitrag. '
         'Beispiele: "Ruhig, ein bisschen verschmitzt, Betonung auf «nie»." oder "Ungläubig, hakt nach, wird zum Ende hin leiser." '
-        'oder "Nachdenklich, langsamer, lässt den letzten Satz wirken." oder "Trocken, mit hörbarem Schmunzeln, Betonung auf «natürlich».". '
+        'oder "Nachdenklich, langsamer, lässt den letzten Satz wirken." oder "Trocken, leicht amüsiert, Betonung auf «natürlich».". Die Regie beschreibt nur, wie die Worte gesprochen werden, nie ein Geräusch oder eine Handlung: nicht „hörbar“, „lacht“, „seufzt“, „stutzt“, „räuspert sich“, „atmet“. '
         'Die Regie folgt der Stimmung des Beats und dem, was der andere gerade gesagt hat, und wechselt von Beitrag zu Beitrag; '
         'zwei gleiche Anweisungen hintereinander gibt es nicht. Der Grundton bleibt ein echtes Gespräch am Tisch, nicht Bühne und nicht Werbung: '
         'Gefühl ja, Übertreibung nein. Mehr Nachdruck ("Bestimmt, lässt nicht locker.") nur an den Stellen mit Spannung 4 oder 5. '

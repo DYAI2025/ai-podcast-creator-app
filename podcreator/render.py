@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shutil
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -50,16 +52,32 @@ def _plausible(text: str, dur: float) -> bool:
     return 0.3 * expected <= dur <= 3.0 * expected + 4.0
 
 
-def synth_line(worker, text: str, speaker: str, instruct: str, language: str, out: str) -> dict:
-    last = None
-    for _ in range(2):
+def _abweichung(text: str, dur: float) -> float:
+    expected = max(0.6, len(text) * 0.068)
+    return abs(math.log(max(dur, 0.01) / expected))
+
+
+def synth_line(worker, text: str, speaker: str, instruct: str, language: str, out: str, ersatz: tuple[str, ...] = ()) -> dict:
+    """Spricht eine Zeile. Ist das Ergebnis unplausibel (etwa zwei Minuten Lautieren statt drei Sekunden Sprache),
+    wird neu gesprochen, zuerst mit derselben Anweisung, dann mit den Ersatz-Anweisungen (Grundhaltung, keine).
+    Klappt keiner, bleibt der Versuch, dessen Länge am besten zum Text passt."""
+    versuche = []
+    for k, ins in enumerate((instruct, instruct, *[e for e in ersatz if e != instruct])):
+        ziel = out if k == 0 else f"{out}.v{k}.wav"
         try:
-            last = worker.synth(text, speaker, instruct, language, out)
+            res = worker.synth(text, speaker, ins, language, ziel)
         except cloud_tts.CloudError as exc:
             raise tts.TTSError(str(exc)) from exc
-        if _plausible(text, last["audio_s"]):
-            return last
-    return last  # zweimal unplausibel: nehmen, was da ist, statt die Folge zu verlieren
+        versuche.append((ziel, res))
+        if _plausible(text, res["audio_s"]):
+            break
+    ziel, res = min(versuche, key=lambda v: _abweichung(text, v[1]["audio_s"]))
+    if ziel != out:
+        shutil.move(ziel, out)
+    for z, _ in versuche:
+        if z != out:
+            Path(z).unlink(missing_ok=True)
+    return res
 
 
 def render(
@@ -85,7 +103,7 @@ def render(
     index_file = seg_dir / "index.json"
     index = json.loads(index_file.read_text("utf-8")) if index_file.exists() else {}
 
-    plan = []  # (turn_idx, datei, text, stimme, instruct, hash)
+    plan = []  # (turn_idx, datei, text, stimme, instruct, hash, ersatz)
     for i, turn in enumerate(ep["turns"]):
         host = hosts[turn["sprecher"]]
         voice = voice_for(host, settings)
@@ -93,10 +111,10 @@ def render(
             if not re.search(r"[^\W_]", chunk):  # nur Zeichen ohne Laut (etwa "---"): die Stimme lehnt so etwas ab
                 continue
             # lange Beiträge werden geteilt; die Betonung eines Wortes gilt nur für das Stück, in dem es steht
-            ins = instruct_for(host, regie.betonung_pruefen(turn.get("regie", ""), chunk), settings, regie_lang)
+            ins = instruct_for(host, regie.fuer_stimme(turn.get("regie", ""), chunk), settings, regie_lang)
             tempo = str(cloud_tts.tempo_wert(host.get("cloud_rate"))) if cloud else ""
             h = hashlib.sha1("|".join((engine, voice, ins, tempo, language, chunk)).encode()).hexdigest()
-            plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h))
+            plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h, (instruct_for(host, "", settings, regie_lang), "")))
 
     todo = [p for p in plan if not (index.get(p[1]) == p[5] and (seg_dir / p[1]).exists())]
     total_chars = sum(len(p[2]) for p in plan) or 1
@@ -116,9 +134,9 @@ def render(
         finished = 0
 
         def one(item):
-            i, name, chunk, speaker, ins, _h = item
+            i, name, chunk, speaker, ins, _h, ersatz = item
             try:
-                return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name))
+                return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name), ersatz)
             except tts.TTSError as exc:  # sagen, an welcher Stelle es hakt
                 stelle = chunk[:60] + ("…" if len(chunk) > 60 else "")
                 raise tts.TTSError(f"{exc} Betroffen: {'Abschnitt' if lesung else 'Zeile'} {i + 1}, „{stelle}“.") from exc
@@ -135,7 +153,7 @@ def render(
                 done, running = wait(running, timeout=1.0, return_when=FIRST_COMPLETED)
                 for fut in done:
                     try:
-                        (_i, name, chunk, _sp, _ins, h), res = fut.result()
+                        (_i, name, chunk, _sp, _ins, h, _ersatz), res = fut.result()
                     except tts.TTSError:
                         if cancelled():
                             raise Cancelled() from None
