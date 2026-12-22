@@ -272,7 +272,7 @@ def test_cloud_stimmen_mit_ersetztem_netz(monkeypatch):
     assert len(texts) == len(set(texts)), "keine Zeile darf doppelt bezahlt werden"
     mara = [b for _, b, _ in sent if b["model"] == "qwen-audio-3.1-tts-flash"]
     lenn = [b for _, b, _ in sent if b["model"] == "qwen3-tts-flash"]
-    assert mara and all(b["input"]["voice"] == "longanlingxin_v3.1" and b["input"]["language_hints"] == ["de"] and b["input"]["instruction"].startswith("Podcast-Moderatorin im ruhigen") and b["input"]["rate"] == 0.9 for b in mara)
+    assert mara and all(b["input"]["voice"] == "longanlingxin_v3.1" and b["input"]["language_hints"] == ["de"] and b["input"]["instruction"].startswith("Podcast-Moderatorin im Gespräch unter Freunden: frei gesprochen") and b["input"]["rate"] == 0.9 for b in mara)
     assert lenn and all("instruction" not in b["input"] and b["input"]["language_type"] == "German" for b in lenn)
     assert "geheim" not in (config.PODCAST_DIR / ep["id"] / "episode.json").read_text("utf-8")
     config.save_settings({"tts_engine": "mock", "hosts": {"MARA": {"cloud_rate": 1.0}, "JONAS": {"cloud_voice": "xunanchuan"}}})
@@ -650,7 +650,7 @@ def test_regieanweisung_und_sprechgerechtes_schreiben_im_auftrag():
 
     p = prompts.script_prompt({"beats": []}, [{"id": "F1", "aussage": "x"}], "ausfuehrlich", 5, 700, True, True)
     assert "Betonung auf «Wort»" in p and "Anweisungsfeld" in p
-    assert "Das wichtige Wort ans Satzende" in p and "ein Gedanke pro Satz" in p
+    assert "das Wort, auf das es ankommt, steht am Ende" in p and "Sprechfluss statt Stakkato" in p
     assert "Keine Regieanweisungen im Text" in p, "die Regie geht ins Anweisungsfeld, nicht in den gesprochenen Text"
     assert "Betonung auf «Wort»" in vorlesen.REGIE_SYSTEM and "Du änderst den Text nicht" in vorlesen.REGIE_SYSTEM
 
@@ -956,3 +956,106 @@ def test_tags_fehler_erklaert_den_grund():
     assert regie.tags_fehler("[serious]Ja.", "Ja.") == ""
     assert "[Serious]" in regie.tags_fehler("[Serious]Ja.", "Ja.")
     assert "Wortlaut" in regie.tags_fehler("[serious]Nein.", "Ja.")
+
+
+def test_sprechfluss_wird_gemessen_und_im_auftrag_verlangt():
+    """Gemessen am 22.12.2026 an einer gehörten Folge: Sätze im Mittel sechs Wörter lang, jeder mit Schlusston. Das klingt abgelesen."""
+    from podcreator import prompts
+
+    stakkato = [
+        {"sprecher": "MARA", "text": "Stell dir vor, du trainierst ein winziges Sprachmodell. Also ein Programm. Gefüttert nur mit Gedichten. Dann bekommt es einen Namen. Du nennst es Tochter."},
+        {"sprecher": "JONAS", "text": "Echt jetzt?"},
+    ]
+    bogen = [
+        {"sprecher": "MARA", "text": "Stell dir vor, du trainierst ein winziges Sprachmodell, also ein Programm, das nur deine eigenen Gedichte kennt, und dann gibst du ihm einen Namen: Du nennst es deine Tochter."},
+        {"sprecher": "JONAS", "text": "Echt jetzt?"},
+    ]
+    a, b = scriptgen.sprechfluss(stakkato), scriptgen.sprechfluss(bogen)
+    assert a["abgehackt"] and not b["abgehackt"]
+    assert a["laengste_kette"] >= 3 and b["laengste_kette"] <= 1
+    assert a["anteil_kurz"] > 0.5 > b["anteil_kurz"]
+    assert a["woerter_je_satz"] < 8 < b["woerter_je_satz"]
+    # Einwürfe sind kein Stakkato: gemessen wird nur in Beiträgen, die etwas erklären
+    nur_einwuerfe = scriptgen.sprechfluss([{"sprecher": "JONAS", "text": "Echt jetzt?"}, {"sprecher": "MARA", "text": "Ja. Wirklich."}])
+    assert not nur_einwuerfe["abgehackt"] and nur_einwuerfe["saetze"] == 0
+    p = prompts.script_prompt({"beats": []}, [{"id": "F1", "aussage": "x"}], "ausfuehrlich", 5, 700, True, True)
+    assert "Sprechfluss statt Stakkato" in p and "Schlusston" in p and "Anlauf und Landung" in p
+    assert "ein Gedanke pro Satz" not in p and "die meisten Sätze unter fünfzehn Wörtern" not in p
+
+
+def test_regie_beschreibt_den_bogen_und_betont_hoechstens_einmal_je_beat():
+    """Gemessen am 22.12.2026: 30 von 61 Beiträgen hatten ein betontes Wort, jede Zeile einen anderen Ton. Das klingt zufällig."""
+    from podcreator import prompts, regie
+
+    turns = [
+        {"sprecher": "MARA", "text": "Das ist nie passiert.", "regie": "Ruhig, Betonung auf «nie».", "beat": 1},
+        {"sprecher": "JONAS", "text": "Echt jetzt?", "regie": "Hakt ein, ungläubig.", "beat": 1},
+        {"sprecher": "MARA", "text": "Sie haben es selbst gebaut.", "regie": "Steuert auf den Schluss zu, Betonung auf «selbst».", "beat": 1},
+        {"sprecher": "JONAS", "text": "Und dann kam der Wächter.", "regie": "Betonung auf «Wächter».", "beat": 2},
+    ]
+    aus = regie.betonung_begrenzen(turns)
+    assert [t["regie"] for t in aus] == ["Ruhig.", "Hakt ein, ungläubig.", "Steuert auf den Schluss zu, Betonung auf «selbst».", "Betonung auf «Wächter»."]
+    assert turns[0]["regie"] == "Ruhig, Betonung auf «nie».", "die Eingabe bleibt unverändert"
+    # im Drehbuch: die Grenze gilt schon beim Übernehmen der Antwort des Sprachmodells
+    sauber = scriptgen.clean_turns(turns, set())
+    assert sum("Betonung" in t["regie"] for t in sauber) == 2 and sauber[0]["regie"] == "Ruhig."
+    p = prompts.script_prompt({"beats": []}, [{"id": "F1", "aussage": "x"}], "ausfuehrlich", 5, 700, True, True)
+    assert "kennt weder den Beitrag davor" in p and "höchstens einmal pro Beat" in p
+    assert "zwei gleiche Anweisungen hintereinander gibt es nicht" not in p, "der Ton wechselt nur, wenn im Gespräch etwas passiert"
+    assert "frei gesprochen, nicht vorgelesen" in p
+
+
+def test_grundhaltung_der_hosts_frei_gesprochen(monkeypatch, tmp_path):
+    """Die alte Grundhaltung („ruhig … unaufgeregt“) ging mit jeder Zeile an die Stimme. Wer sie nie geändert hat, bekommt die neue."""
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    alt = {k: dict(v, persona_de=config.PERSONA_DE_ALT[k]) for k, v in config.DEFAULTS["hosts"].items()}
+    alt["JONAS"]["persona_de"] = "Meine eigene Haltung."
+    (tmp_path / "settings.json").write_text(json.dumps({"hosts": alt}), "utf-8")
+    hosts = config.load_settings()["hosts"]
+    assert hosts["MARA"]["persona_de"] == config.DEFAULTS["hosts"]["MARA"]["persona_de"]
+    assert "nicht vorgelesen" in hosts["MARA"]["persona_de"] and "unaufgeregt" not in hosts["MARA"]["persona_de"]
+    assert hosts["JONAS"]["persona_de"] == "Meine eigene Haltung.", "eine selbst gesetzte Haltung bleibt"
+
+
+def test_lautheit_behaelt_die_dynamik_zwischen_den_beitraegen(monkeypatch):
+    """Bisher kam jeder Beitrag auf dieselbe Lautheit: leise gemeinte Sätze wurden so laut wie nachdrückliche."""
+    import numpy as np
+
+    from podcreator import library, render, tts
+
+    t = np.arange(24000 * 2) / 24000
+    ton = lambda amp: (amp * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    leise, laut = ton(0.05), ton(0.2)  # 12 dB Abstand
+    bezug = audio.rms_db(np.concatenate([leise, laut]))
+    abstand = audio.rms_db(audio.level_relativ(laut, bezug)) - audio.rms_db(audio.level_relativ(leise, bezug))
+    assert 3.0 <= abstand <= 6.5, abstand  # die Hälfte des Abstands bleibt, begrenzt auf drei Dezibel nach oben und unten
+    assert abs(audio.rms_db(audio.level(laut)) - audio.rms_db(audio.level(leise))) < 0.1, "der alte Weg macht alles gleich laut"
+    assert abs(audio.rms_db(audio.level_relativ(laut, audio.rms_db(laut))) - (-21.0)) < 0.1, "ein Beitrag allein landet auf dem Zielpegel"
+
+    # im Schnitt: zwei Abschnitte derselben Stimme, einer leise, einer laut gesprochen
+    class Attrappe:
+        parallel, load_s = 1, 0.0
+
+        def close(self):
+            pass
+
+    def fake_synth(worker, text, speaker, instruct, language, out, ersatz=()):
+        audio.write_wav(out, leise if "leise" in text else laut, 24000)
+        return {"ok": True, "audio_s": 2.0, "proc_s": 0.0}
+
+    fertig = {}
+
+    def fake_mp3(wav, mp3, *a, **k):
+        fertig["a"], fertig["sr"] = audio.read_wav(wav)
+        open(mp3, "wb").close()
+
+    monkeypatch.setattr(tts, "get_worker", lambda s: Attrappe())
+    monkeypatch.setattr(render, "synth_line", fake_synth)
+    monkeypatch.setattr(audio, "to_mp3", fake_mp3)
+    vorleser = {"name": "Vorleser", "cloud_voice": "xunanchuan", "local_voice": "jonas", "speaker": "ryan", "cloud_rate": 1.0, "persona_de": "", "persona": "", "stil": ""}
+    ep = library.create_lesung("Dynamik", "Das hier ist ganz leise gesagt.\n\nUnd das hier mit Nachdruck.", vorleser)
+    ep = render.render(ep["id"], {**config.load_settings(), "tts_engine": "dashscope"}, lambda m: None, lambda *a: None, lambda: False)
+    a, sr = fertig["a"], fertig["sr"]
+    pegel = [audio.rms_db(a[int(x["start_s"] * sr) : int(x["ende_s"] * sr)]) for x in ep["turns"]]
+    assert len(pegel) == 2 and 3.0 <= pegel[1] - pegel[0] <= 6.5, pegel
+    library.delete(ep["id"])

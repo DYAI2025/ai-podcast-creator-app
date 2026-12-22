@@ -43,6 +43,24 @@ def betonung_pruefen(regie: str, text: str) -> str:
     return r[0].upper() + r[1:]
 
 
+def betonung_begrenzen(turns: list[dict], je_beat: int = 1) -> list[dict]:
+    """Lässt „Betonung auf «Wort»“ höchstens je_beat-mal pro Beat stehen, und zwar die letzte: dort läuft ein Beat auf sein Ziel zu.
+
+    Gemessen am 22.12.2026 an einer gehörten Folge: 30 von 61 Beiträgen hatten ein betontes Wort. Ist jedes zweite
+    Stück betont, trägt keine Betonung mehr Bedeutung, und sie wirkt zufällig."""
+    behalten: dict = {}
+    for i, t in enumerate(turns):
+        if _BETONUNG.search(t.get("regie") or ""):
+            behalten.setdefault(t.get("beat"), []).append(i)
+    bleibt = {i for stellen in behalten.values() for i in stellen[-je_beat:]}
+    aus = []
+    for i, t in enumerate(turns):
+        if i not in bleibt and _BETONUNG.search(t.get("regie") or ""):
+            t = {**t, "regie": betonung_pruefen(t["regie"], "")}
+        aus.append(t)
+    return aus
+
+
 # Anweisungen, die ein Geräusch oder eine Handlung verlangen („stutzt hörbar“, „lacht“), bringen die Cloud-Stimme dazu,
 # minutenlang weiterzulauten (gemessen am 20.12.2026: 118 s statt 3 s). Solche Teile fallen weg.
 _GERAEUSCH = re.compile(r"\b(?:hörbar\w*|seufz\w*|lach\w*|gelächter|räusper\w*|stutz\w*|atm\w*|atem\w*|kicher\w*|hust\w*|schnaub\w*|gähn\w*|schluchz\w*|stöhn\w*|summ\w*)", re.I)

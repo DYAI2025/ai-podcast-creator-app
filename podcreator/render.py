@@ -195,6 +195,7 @@ def render(
     pieces: list[np.ndarray] = []
     pos = 0
     prev_text, prev_beat = None, None
+    roh: dict[int, np.ndarray] = {}
     for i, turn in enumerate(ep["turns"]):
         chunks = []
         for p in (p for p in plan if p[0] == i):
@@ -206,7 +207,17 @@ def render(
         innen = 0.3 if lesung else 0.14  # Pause, wo ein langer Abschnitt für die Synthese geteilt wurde
         for c in chunks[1:]:
             joined = np.concatenate([joined, np.zeros(int(innen * sr), dtype=np.float32), c])
-        joined = audio.level(joined)
+        roh[i] = joined
+    # Lautheit je Stimme über die ganze Folge: beide Stimmen gleich laut, aber leise und nachdrückliche Beiträge bleiben unterscheidbar
+    bezug = {}
+    for sprecher in {t["sprecher"] for t in ep["turns"]}:
+        alle = [a for i, a in roh.items() if ep["turns"][i]["sprecher"] == sprecher]
+        if alle:
+            bezug[sprecher] = audio.rms_db(np.concatenate(alle))
+    for i, turn in enumerate(ep["turns"]):
+        if i not in roh:
+            continue
+        joined = audio.level_relativ(roh[i], bezug[turn["sprecher"]])
         if turn.get("pause_vor") is not None:
             gap = float(turn["pause_vor"])
         else:

@@ -82,6 +82,28 @@ def level(a: np.ndarray, target_db: float = -21.0, peak_db: float = -1.5) -> np.
     return a * gain
 
 
+def rms_db(a: np.ndarray) -> float:
+    return float(20 * np.log10(np.sqrt(np.mean(a**2) + 1e-12) + 1e-12)) if a.size else -120.0
+
+
+def level_relativ(a: np.ndarray, bezug_db: float, anteil: float = 0.5, grenze_db: float = 3.0, target_db: float = -21.0, peak_db: float = -1.5) -> np.ndarray:
+    """Bringt einen Beitrag auf die Lautheit seiner Stimme, lässt ihm aber einen Teil seines Abstands dazu.
+
+    bezug_db ist die Lautheit aller Beiträge dieser Stimme zusammen. Ein leiser gesprochener Beitrag bleibt leiser,
+    ein nachdrücklicher lauter: vom Abstand bleibt der Anteil, höchstens grenze_db nach oben und unten.
+    Mit level() landete jeder Beitrag auf demselben Pegel, und die Dynamik des Gesprächs war weg."""
+    if a.size == 0:
+        return a
+    eigen = rms_db(a)
+    abstand = max(-grenze_db, min(grenze_db, anteil * (eigen - bezug_db)))
+    gain = 10 ** ((target_db + abstand - eigen) / 20)
+    peak = float(np.max(np.abs(a))) * gain
+    limit = 10 ** (peak_db / 20)
+    if peak > limit:
+        gain *= limit / peak
+    return a * gain
+
+
 def fade(a: np.ndarray, sr: int, ms: float = 8.0) -> np.ndarray:
     n = min(int(sr * ms / 1000), a.size // 2)
     if n > 0:

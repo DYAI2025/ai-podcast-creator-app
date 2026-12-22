@@ -57,7 +57,7 @@ DEFAULTS: dict = {
             "cloud_rate": 1.0,  # Sprechtempo in der Cloud, 1.0 ist das Tempo der Stimme selbst
             "local_voice": "mara",
             "persona": "Warm, bright, engaging female podcast host. Natural, lively conversational delivery with a smile in the voice.",
-            "persona_de": "Podcast-Moderatorin im ruhigen, natürlichen Gespräch unter Freunden, warm und unaufgeregt.",
+            "persona_de": "Podcast-Moderatorin im Gespräch unter Freunden: frei gesprochen, nicht vorgelesen, warm und wach, denkt beim Reden mit.",
         },
         "JONAS": {
             "name": "Jonas",
@@ -66,9 +66,17 @@ DEFAULTS: dict = {
             "cloud_rate": 1.0,
             "local_voice": "jonas",
             "persona": "Friendly, curious male podcast host. Relaxed, natural conversational delivery with dry humor.",
-            "persona_de": "Podcast-Moderator im ruhigen, natürlichen Gespräch unter Freunden, neugierig, trockener Humor, entspanntes Gesprächstempo.",
+            "persona_de": "Podcast-Moderator im Gespräch unter Freunden: frei gesprochen, nicht vorgelesen, neugierig, trockener Humor, hört zu und hakt ein.",
         },
     },
+}
+
+
+# Die Grundhaltung bis 22.12.2026. Sie ging mit jeder Zeile an die Stimme und bremste sie („ruhig … unaufgeregt“).
+# Wer sie nie geändert hat, bekommt beim Laden die neue; eine selbst gesetzte Haltung bleibt.
+PERSONA_DE_ALT = {
+    "MARA": "Podcast-Moderatorin im ruhigen, natürlichen Gespräch unter Freunden, warm und unaufgeregt.",
+    "JONAS": "Podcast-Moderator im ruhigen, natürlichen Gespräch unter Freunden, neugierig, trockener Humor, entspanntes Gesprächstempo.",
 }
 
 
@@ -112,7 +120,11 @@ def load_settings() -> dict:
                 stored = json.loads(SETTINGS_FILE.read_text("utf-8"))
             except (OSError, ValueError):
                 stored = {}
-        return _merge(DEFAULTS, stored)
+        merged = _merge(DEFAULTS, stored)
+        for name, alt in PERSONA_DE_ALT.items():
+            if merged["hosts"].get(name, {}).get("persona_de") == alt:
+                merged["hosts"][name]["persona_de"] = DEFAULTS["hosts"][name]["persona_de"]
+        return merged
 
 
 def save_settings(changes: dict) -> dict:
