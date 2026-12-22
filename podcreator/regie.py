@@ -91,15 +91,32 @@ def kuerzen(regie: str, max_zeichen: int = MAX_ZEICHEN) -> str:
     return schnitt.rstrip(" ,;") + "."
 
 
-# Tags im Text nach dem Schema von Alibaba (Model Studio, „Emotion and nonverbal tags“, gelesen am 20.12.2026),
-# gültig für qwen-audio-3.1-tts-flash und -plus sowie 3.0. Ein Steuer-Tag gilt bis zum nächsten Steuer-Tag,
-# ein Geräusch-Tag setzt an seiner Stelle ein Geräusch. Die App lässt nur eine Auswahl zu, die zu einem
-# ruhigen Gespräch passt; Schreien, Weinen, Panik, ASMR und „Dracula“ bleiben draußen.
+# Tags im Text nach dem Schema von Alibaba (Model Studio, „Non-real-time speech synthesis“, Abschnitt „Emotion and
+# nonverbal tags“, Stand der Seite 09.12.2026, nachgezählt am 23.12.2026: 23 Steuer-Tags, 7 Geräusch-Tags), gültig für
+# qwen-audio-3.1-tts-flash und -plus sowie 3.0. Ein Steuer-Tag gilt bis zum nächsten Steuer-Tag, ein Geräusch-Tag setzt
+# an seiner Stelle ein Geräusch.
+# Zwei Listen: Was die App von selbst setzt (Drehbuch, Vorschlag beim Vorlesen), bleibt bei einer Auswahl, die zu einem
+# ruhigen Gespräch passt. Von Hand, im Feinschnitt, geht die ganze Liste, auch Schreien, Weinen, Panik, ASMR und „Dracula“.
 TAGS_STEUERUNG = (
     "curious", "amazed", "excited", "serious", "empathetic", "sarcastic", "mischievously",
     "reluctantly", "sad", "tired", "bored", "whispers", "very slowly", "very fast",
 )
 TAGS_GERAEUSCH = ("laughing", "giggles", "sighing", "gasp", "clears throat")
+TAGS_STEUERUNG_ALLE = TAGS_STEUERUNG + (
+    "angry", "scornful", "trembling", "panicked", "crying", "shouting", "deep and loud shouting", "asmr", "like dracula",
+)
+TAGS_GERAEUSCH_ALLE = TAGS_GERAEUSCH + ("cough", "snorts")
+# Deutsche Bezeichnungen für die Oberfläche. In den Text und an die Stimme geht immer der Tag selbst.
+TAG_NAMEN = {
+    "curious": "neugierig", "amazed": "erstaunt", "excited": "begeistert", "serious": "ernst", "empathetic": "einfühlsam",
+    "sarcastic": "sarkastisch", "mischievously": "schelmisch", "reluctantly": "widerwillig", "sad": "traurig", "tired": "müde",
+    "bored": "gelangweilt", "whispers": "flüstert", "very slowly": "sehr langsam", "very fast": "sehr schnell",
+    "angry": "wütend", "scornful": "verächtlich", "trembling": "zitternd", "panicked": "panisch", "crying": "weinend",
+    "shouting": "schreit", "deep and loud shouting": "brüllt tief und laut", "asmr": "ganz nah und leise (ASMR)",
+    "like dracula": "wie Dracula",
+    "laughing": "lacht", "giggles": "kichert", "sighing": "seufzt", "gasp": "schnappt nach Luft",
+    "clears throat": "räuspert sich", "cough": "hustet", "snorts": "schnaubt",
+}
 _TAG = re.compile(r"\[([a-z][a-z ]*[a-z])\]")
 
 
@@ -114,15 +131,17 @@ def _gleich(a: str, b: str) -> bool:
     return norm(a) == norm(b)
 
 
-def tags_pruefen(getaggt: str, text: str, geraeusche: bool = True, max_geraeusche: int = 1) -> str:
+def tags_pruefen(getaggt: str, text: str, geraeusche: bool = True, max_geraeusche: int = 1, alle: bool = False) -> str:
     """Prüft die Fassung mit Tags gegen den Text. Zurück kommt die bereinigte Fassung oder "" (dann gilt der Text ohne Tags).
 
-    Erlaubt sind nur Tags aus den Listen oben. Ein Geräusch-Tag am Ende fällt weg (dort lief die Stimme in Versuchen weiter),
-    ebenso Tags direkt hintereinander bis auf den ersten. Ohne Tags muss der Wortlaut Zeichen für Zeichen gleich sein."""
+    Erlaubt sind nur Tags aus den Listen oben: die ruhige Auswahl, mit alle=True (von Hand gesetzt) die ganze Liste.
+    Ein Geräusch-Tag am Ende fällt weg (dort lief die Stimme in Versuchen weiter), ebenso Tags direkt hintereinander
+    bis auf den ersten. Ohne Tags muss der Wortlaut Zeichen für Zeichen gleich sein."""
     getaggt = (getaggt or "").strip()
     if not getaggt or not _TAG.search(getaggt) or not _gleich(ohne_tags(getaggt), text):
         return ""
-    erlaubt = set(TAGS_STEUERUNG) | (set(TAGS_GERAEUSCH) if geraeusche else set())
+    steuerung, geraeusch = (TAGS_STEUERUNG_ALLE, TAGS_GERAEUSCH_ALLE) if alle else (TAGS_STEUERUNG, TAGS_GERAEUSCH)
+    erlaubt = set(steuerung) | (set(geraeusch) if geraeusche else set())
     teile = re.split(r"(\[[a-z][a-z ]*[a-z]\])", getaggt)
     aus, n_geraeusch, letzter_war_tag = [], 0, False
     for t in teile:
@@ -135,7 +154,7 @@ def tags_pruefen(getaggt: str, text: str, geraeusche: bool = True, max_geraeusch
         name = m.group(1)
         if name not in erlaubt or letzter_war_tag:
             continue
-        if name in TAGS_GERAEUSCH:
+        if name in TAGS_GERAEUSCH_ALLE:
             if n_geraeusch >= max_geraeusche:
                 continue
             n_geraeusch += 1
@@ -150,8 +169,8 @@ def tags_pruefen(getaggt: str, text: str, geraeusche: bool = True, max_geraeusch
 
 
 def tags_fehler(getaggt: str, text: str) -> str:
-    """Erklärt, warum eine von Hand getaggte Fassung nicht passt; leer, wenn sie passt."""
-    fremd = [m.group(0) for m in re.finditer(r"\[([^\[\]]*)\]", getaggt or "") if m.group(1) not in TAGS_STEUERUNG + TAGS_GERAEUSCH]
+    """Erklärt, warum eine von Hand getaggte Fassung nicht passt; leer, wenn sie passt. Von Hand gilt die ganze Liste."""
+    fremd = [m.group(0) for m in re.finditer(r"\[([^\[\]]*)\]", getaggt or "") if m.group(1) not in TAGS_STEUERUNG_ALLE + TAGS_GERAEUSCH_ALLE]
     if fremd:
         return "Diese Tags kennt die Stimme nicht: " + ", ".join(dict.fromkeys(fremd)) + "."
     if not _gleich(ohne_tags(getaggt), text):
@@ -160,7 +179,7 @@ def tags_fehler(getaggt: str, text: str) -> str:
 
 
 def geraeusche_in(text: str) -> int:
-    return sum(1 for m in _TAG.finditer(text or "") if m.group(1) in TAGS_GERAEUSCH)
+    return sum(1 for m in _TAG.finditer(text or "") if m.group(1) in TAGS_GERAEUSCH_ALLE)
 
 
 def tags_fortfuehren(stuecke: list[str]) -> list[str]:
@@ -170,7 +189,7 @@ def tags_fortfuehren(stuecke: list[str]) -> list[str]:
         if aktiv and not re.match(r"\s*\[", s):
             s = f"[{aktiv}]{s}"
         for m in _TAG.finditer(s):
-            if m.group(1) in TAGS_STEUERUNG:
+            if m.group(1) in TAGS_STEUERUNG_ALLE:
                 aktiv = m.group(1)
         aus.append(s)
     return aus

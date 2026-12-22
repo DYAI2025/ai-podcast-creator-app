@@ -20,6 +20,7 @@
   --text: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
   --anzeige: "VT323", "IBM Plex Mono", ui-monospace, monospace;
   --glimmen: 0 0 7px rgba(255, 176, 0, .42);
+  --regie: #86d9b4; /* zweite Leuchtfarbe: alles, was Anweisung ist und nicht gesprochen wird */
 }
 
 * { box-sizing: border-box; }
@@ -329,12 +330,25 @@ textarea.lesen-text { min-height: 300px; line-height: 1.55; }
 
 /* ---------- Feinschnitt einer Lesung ---------- */
 .fein__palette { position: sticky; top: 0; z-index: 2; background: var(--russ); padding: 8px 0; border-bottom: 1px solid var(--linie); margin-bottom: 10px; }
-.fein__palette .reihe { gap: 6px; margin: 4px 0; }
-.fein__palette .leise { min-width: 72px; }
+.fein__palette { max-height: 46vh; overflow-y: auto; }
+.fein__reihe { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px; margin: 5px 0; align-items: start; }
+.fein__reihe > .leise { padding-top: 4px; }
+.fein__chips { display: flex; flex-wrap: wrap; gap: 5px; }
+#fein-stark:not([hidden]) { display: contents; }
+.fein__chip { padding: 3px 7px; font-size: 12.5px; }
+.fein__chip-tag { color: var(--asche); font-size: 11px; font-weight: 400; }
 .fein__liste { list-style: none; margin: 0; padding: 0; }
-.fein__liste li { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px dashed var(--linie); }
-.fein__liste li > b { color: var(--asche); font-weight: 400; padding-top: 6px; }
+/* Ein Rahmen je Abschnitt: oben der Text, der gesprochen wird, darunter eingerückt und in eigener Farbe seine Regieanweisung */
+.fein__liste li { padding: 10px 12px 12px; margin: 0 0 12px; border: 1px solid var(--linie); border-radius: 2px; background: rgba(0, 0, 0, .2); }
 .fein__liste li.ist-titel .fein__text { color: var(--glut); font-weight: 600; }
-.fein__text { width: 100%; resize: vertical; margin-bottom: 6px; }
-.fein__liste p { margin: 2px 0 0; }
+.fein__marke { display: block; margin: 0 0 5px; font-size: 13px; color: var(--asche); }
+.fein__text { width: 100%; min-height: 54px; resize: vertical; margin-bottom: 6px; }
+.fein__pruefung { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; }
+.fein__pruefung p { margin: 0; flex: 1; min-width: 0; }
+.fein__regie { margin-left: 28px; padding: 8px 10px 10px; border-left: 3px solid var(--regie); background: rgba(134, 217, 180, .07); }
+.fein__marke--regie, .fein__regie-wort { color: var(--regie); }
+.fein__schild { display: inline-block; margin-right: 8px; padding: 0 6px; border: 1px solid var(--regie); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+.fein__regie input[type="text"] { color: var(--regie); caret-color: var(--regie); border-color: rgba(134, 217, 180, .45); font-style: italic; text-shadow: 0 0 7px rgba(134, 217, 180, .35); }
+.fein__regie input[type="text"]:focus { border-color: var(--regie); box-shadow: 0 0 0 1px var(--regie), 0 0 14px rgba(134, 217, 180, .2); }
+.fein__regie ::placeholder { color: rgba(134, 217, 180, .45); }
 .fein__fehler { color: var(--glut); background: var(--rost); padding: 1px 5px; }

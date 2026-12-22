@@ -425,7 +425,8 @@ function vLesen() {
 
 // ---------- Feinschnitt einer Lesung: Tags und Regie je Abschnitt ----------
 // Gleiche Regeln wie regie.tags_fehler auf dem Server; der Server prüft beim Speichern noch einmal.
-function feinTags() { return (S.voices && S.voices.tags) || { steuerung: [], geraeusch: [] }; }
+function feinTags() { const t = (S.voices && S.voices.tags) || {}; return { steuerung: t.steuerung || [], geraeusch: t.geraeusch || [], automatik: t.automatik || [], namen: t.namen || {} }; }
+function feinName(tag) { return feinTags().namen[tag] || tag; }
 function feinOhneTags(s) { return s.replace(/\[[a-z][a-z ]*[a-z]\]/g, ' '); }
 function feinNorm(s) { return s.replace(/\s+/g, ' ').replace(/\s+([,.;:!?…])/g, '$1').trim(); }
 function feinPruefen(a) {
@@ -433,8 +434,10 @@ function feinPruefen(a) {
   const fremd = [...new Set((a.stimme.match(/\[[^\[\]]*\]/g) || []).filter((t) => !erlaubt.includes(t.slice(1, -1))))];
   if (fremd.length) return { ok: false, text: `Unbekannte Tags: ${fremd.join(', ')}` };
   if (feinNorm(feinOhneTags(a.stimme)) !== feinNorm(a.text)) return { ok: false, text: 'Der Wortlaut weicht vom Text ab. Nur Tags dürfen dazukommen.' };
-  const n = (a.stimme.match(/\[[a-z][a-z ]*[a-z]\]/g) || []).length;
-  return { ok: true, text: n ? `${n} Tag${n > 1 ? 's' : ''}` : 'ohne Tags' };
+  const tags = a.stimme.match(/\[[a-z][a-z ]*[a-z]\]/g) || [], n = tags.length;
+  // was die gesetzten Tags bedeuten, steht gleich unter dem Abschnitt
+  const liste = [...new Set(tags)].map((t) => `${t} ${feinName(t.slice(1, -1))}`).join(' · ');
+  return { ok: true, text: n ? `${n} Tag${n > 1 ? 's' : ''}: ${liste}` : 'ohne Tags' };
 }
 function feinZeile(a, i) {
   const p = feinPruefen(a);
@@ -446,25 +449,35 @@ function vFeinschnitt() {
   if (!f.abschnitte) return '<div class="lauf"><p class="leise">Vorschlag wird geplant …</p></div>';
   const laeuft = S.job && ['wartet', 'laeuft'].includes(S.job.status);
   const t = feinTags();
-  const chips = (liste, art) => liste.map((x) => `<button class="knopf knopf--klein ${art === 'geraeusch' ? 'knopf--still' : ''}" data-act="fein-tag" data-id="${esc(x)}">[${esc(x)}]</button>`).join('');
+  // Auf dem Knopf steht die Bedeutung, daneben der Tag, wie er im Text landet
+  const chips = (liste) => liste.map((x) => `<button class="knopf knopf--klein fein__chip" data-act="fein-tag" data-id="${esc(x)}" title="Fügt [${esc(x)}] an der Schreibmarke ein">${esc(feinName(x))} <span class="fein__chip-tag">[${esc(x)}]</span></button>`).join('');
+  const ruhig = t.steuerung.filter((x) => t.automatik.includes(x)), stark = t.steuerung.filter((x) => !t.automatik.includes(x));
   const fehlerhaft = f.abschnitte.some((a) => !feinPruefen(a).ok);
   const zeilen = f.abschnitte.map((a, i) => `
     <li class="${a.ueberschrift ? 'ist-titel' : ''}">
-      <b>${i + 1}</b>
-      <div>
-        <textarea class="fein__text" data-fein-stimme="${i}" rows="${Math.min(8, Math.max(2, Math.ceil(a.stimme.length / 70)))}" spellcheck="false">${esc(a.stimme)}</textarea>
-        <div class="reihe reihe--feld"><input type="text" data-fein-regie="${i}" maxlength="200" value="${esc(a.regie)}" placeholder="Regie, z. B. ruhig, Betonung auf «Wort»">
-          <button class="knopf knopf--klein knopf--still" data-act="fein-ohne" data-id="${i}" title="Tags dieses Abschnitts entfernen">ohne Tags</button></div>
+      <label class="fein__marke" for="fein-stimme-${i}">Abschnitt ${i + 1}${a.ueberschrift ? ', Überschrift' : ''} · wird gesprochen</label>
+      <textarea class="fein__text" id="fein-stimme-${i}" data-fein-stimme="${i}" rows="${Math.min(8, Math.max(2, Math.ceil(a.stimme.length / 70)))}" spellcheck="false">${esc(a.stimme)}</textarea>
+      <div class="fein__pruefung">
         <p class="klein" id="fein-check-${i}">${feinZeile(a, i)}${(f.hinweise || []).includes(i + 1) ? ' <span class="leise">· beim Speichern angepasst</span>' : ''}</p>
+        <button class="knopf knopf--klein knopf--still" data-act="fein-ohne" data-id="${i}" title="Nimmt alle Tags aus Abschnitt ${i + 1}, der Wortlaut bleibt">Tags entfernen</button>
+      </div>
+      <div class="fein__regie">
+        <label class="fein__marke fein__marke--regie" for="fein-regie-${i}"><span class="fein__schild">Regie</span>Regieanweisung für Abschnitt ${i + 1} · wird nicht gesprochen</label>
+        <input type="text" id="fein-regie-${i}" data-fein-regie="${i}" maxlength="200" value="${esc(a.regie)}" placeholder="Wie Abschnitt ${i + 1} klingen soll, z. B. ruhig, Betonung auf «Wort»">
       </div>
     </li>`).join('');
   return `
     <div class="lauf fein">
       <h3>Feinschnitt: Tags und Regie je Abschnitt</h3>
       <p class="klein">In das Textfeld eines Abschnitts klicken, dann einen Tag wählen: Er landet an der Schreibmarke. Ton-Tags gelten bis zum nächsten Ton-Tag, Geräusche erklingen an ihrer Stelle, nie am Ende eines Abschnitts. Der Wortlaut selbst bleibt gesperrt. Beim Vertonen werden nur geänderte Abschnitte neu gesprochen.</p>
+      <p class="klein">Unter jedem Abschnitt steht eingerückt seine <span class="fein__regie-wort">Regieanweisung</span>. Sie sagt der Stimme, wie der Abschnitt darüber klingen soll, und wird selbst nicht gesprochen.</p>
+      <p class="klein leise">Die starken Töne wie Schreien, Weinen und Panik sowie Husten und Schnauben setzt nur du. Die Vorschläge der App bleiben bei den ruhigen Tags.</p>
       <div class="fein__palette">
-        <div class="reihe klein"><span class="leise">Ton</span>${chips(t.steuerung, 'steuerung')}</div>
-        <div class="reihe klein"><span class="leise">Geräusch</span>${chips(t.geraeusch, 'geraeusch')}</div>
+        <div class="fein__reihe klein"><span class="leise">Ton</span><div class="fein__chips">${chips(ruhig)}</div></div>
+        <div class="fein__reihe klein"><span class="leise">Ton, stark</span><div class="fein__chips">
+          <button class="knopf knopf--klein knopf--still fein__chip" data-act="fein-stark" aria-controls="fein-stark" aria-expanded="${f.stark ? 'true' : 'false'}">${f.stark ? 'ausblenden' : `${stark.length} starke Töne zeigen`}</button>
+          <span id="fein-stark" ${f.stark ? '' : 'hidden'}>${chips(stark)}</span></div></div>
+        <div class="fein__reihe klein"><span class="leise">Geräusch</span><div class="fein__chips">${chips(t.geraeusch)}</div></div>
       </div>
       <ol class="fein__liste">${zeilen}</ol>
       <div class="reihe">
@@ -935,6 +948,15 @@ const AKTION = {
   },
   'fein-oeffnen': async (id) => { try { S.gen.art = 'vorlesen'; await feinLaden(id); } catch (e) { fehler(e); } },
   'fein-zu': () => { S.fein = null; zeichne(); },
+  // klappt die starken Töne auf und zu, ohne neu zu zeichnen: die Schreibmarke im Textfeld bleibt, wo sie ist
+  'fein-stark': () => {
+    const f = S.fein, box = $('#fein-stark'), knopf = $('[data-act="fein-stark"]');
+    if (!f || !box || !knopf) return;
+    f.stark = !f.stark;
+    box.hidden = !f.stark;
+    knopf.textContent = f.stark ? 'ausblenden' : `${box.children.length} starke Töne zeigen`;
+    knopf.setAttribute('aria-expanded', f.stark ? 'true' : 'false');
+  },
   'fein-tag': (tag) => {
     const feld = feinFeld;
     if (!feld || !document.body.contains(feld)) { sag('Erst in das Textfeld eines Abschnitts klicken, dann den Tag wählen.', true); return; }

@@ -929,9 +929,10 @@ def test_feinschnitt_einer_lesung_tags_und_regie_von_hand(monkeypatch):
     falsch[2] = {"regie": "", "stimme": "[sad]" + texte[2] + " Und noch ein Satz."}
     r = c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": falsch})
     assert r.status_code == 422 and "Abschnitt 3" in r.json()["detail"] and "Wortlaut" in r.json()["detail"]
-    falsch[2] = {"regie": "", "stimme": "[shouting]" + texte[2]}
+    falsch[2] = {"regie": "", "stimme": "[dracula]" + texte[2]}  # im Schema heißt der Tag [like dracula]
     r = c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": falsch})
-    assert r.status_code == 422 and "[shouting]" in r.json()["detail"]
+    assert r.status_code == 422 and "[dracula]" in r.json()["detail"]
+    eingabe[2] = {"regie": "", "stimme": "[shouting]" + texte[2]}  # von Hand geht die ganze Liste von Alibaba
     assert c.get(f"/api/podcasts/{ep['id']}").json()["turns"][1]["stimme"] == "[serious]" + satz, "bei Fehlern wird nichts übernommen"
     assert c.put(f"/api/podcasts/{ep['id']}/abschnitte", json={"abschnitte": eingabe[:2]}).status_code == 422
 
@@ -945,9 +946,80 @@ def test_feinschnitt_einer_lesung_tags_und_regie_von_hand(monkeypatch):
     assert job["status"] == "fertig", job
     by_text = {b["input"]["text"]: b["input"].get("instruction", "") for b in sent}
     assert eingabe[1]["stimme"] in by_text and by_text[eingabe[1]["stimme"]].endswith("Staunend, Betonung auf «Trinkwasser».")
+    assert "[shouting]" + texte[2] in by_text, "der von Hand gesetzte Tag geht an die Stimme"
     assert c.get(f"/api/podcasts/{ep['id']}").json()["audio"]
     c.delete(f"/api/podcasts/{ep['id']}")
     config.save_settings({"tts_engine": "mock", "vorlesen": {"stil": "", "cloud_voice": "xunanchuan"}})
+
+
+def test_alle_tags_von_hand_die_automatik_bleibt_bei_der_ruhigen_auswahl(tmp_path):
+    """Von Hand (Feinschnitt) geht die ganze Liste von Alibaba, 23 Ton-Tags und 7 Geräusche. Was die App von selbst setzt,
+    bleibt bei der ruhigen Auswahl. Wortlaut-Prüfung und Ausreißer-Schutz gelten für alle."""
+    import numpy as np
+
+    from podcreator import prompts, regie, render, vorlesen
+
+    assert len(regie.TAGS_STEUERUNG_ALLE) == 23 and len(set(regie.TAGS_STEUERUNG_ALLE)) == 23
+    assert len(regie.TAGS_GERAEUSCH_ALLE) == 7 and len(set(regie.TAGS_GERAEUSCH_ALLE)) == 7
+    assert len(regie.TAGS_STEUERUNG) == 14 and set(regie.TAGS_STEUERUNG) < set(regie.TAGS_STEUERUNG_ALLE)
+    assert len(regie.TAGS_GERAEUSCH) == 5 and set(regie.TAGS_GERAEUSCH) < set(regie.TAGS_GERAEUSCH_ALLE)
+    nur_von_hand = sorted(set(regie.TAGS_STEUERUNG_ALLE + regie.TAGS_GERAEUSCH_ALLE) - set(regie.TAGS_STEUERUNG + regie.TAGS_GERAEUSCH))
+    assert nur_von_hand == ["angry", "asmr", "cough", "crying", "deep and loud shouting", "like dracula", "panicked", "scornful", "shouting", "snorts", "trembling"]
+    assert set(regie.TAG_NAMEN) == set(regie.TAGS_STEUERUNG_ALLE + regie.TAGS_GERAEUSCH_ALLE), "jeder Tag hat eine deutsche Bezeichnung"
+    assert regie.TAG_NAMEN["reluctantly"] == "widerwillig" and regie.TAG_NAMEN["mischievously"] == "schelmisch"
+    assert all(n.strip() and n != t for t, n in regie.TAG_NAMEN.items())
+
+    text = "Moment. Weniger ist schlecht?"
+    # von Hand: jeder Tag der Liste, im Wortlaut geprüft
+    for tag in regie.TAGS_STEUERUNG_ALLE:
+        fassung = f"[{tag}]{text}"
+        assert regie.tags_fehler(fassung, text) == "", tag
+        assert regie.tags_pruefen(fassung, text, alle=True) == fassung, tag
+    for tag in regie.TAGS_GERAEUSCH_ALLE:
+        fassung = f"Moment. [{tag}]Weniger ist schlecht?"
+        assert regie.tags_fehler(fassung, text) == "", tag
+        assert regie.tags_pruefen(fassung, text, alle=True) == fassung, tag
+        assert regie.geraeusche_in(fassung) == 1, tag
+    assert "Wortlaut" in regie.tags_fehler("[crying]Moment. Mehr ist schlecht?", text)
+    assert regie.tags_pruefen("[crying]Moment. Mehr ist schlecht?", text, alle=True) == "", "auch mit neuen Tags bleibt der Wortlaut"
+    assert "[dracula]" in regie.tags_fehler("[dracula]" + text, text) and "[Angry]" in regie.tags_fehler("[Angry]" + text, text)
+    assert regie.tags_pruefen("[dracula]" + text, text, alle=True) == "", "fremde Tags fallen weiter weg"
+    assert regie.tags_pruefen("Moment. Weniger ist schlecht? [cough]", text, alle=True) == "", "kein Geräusch am Ende"
+    assert regie.tags_pruefen("[cough]Moment. [snorts]Weniger ist schlecht?", text, alle=True) == "[cough]Moment. Weniger ist schlecht?", "die Obergrenze zählt die neuen Geräusche mit"
+    assert regie.tags_pruefen("[angry]Moment. [cough]Weniger ist schlecht?", text, alle=True, geraeusche=False) == "[angry]Moment. Weniger ist schlecht?"
+    assert regie.tags_fortfuehren(["[panicked]Erster Teil.", "Zweiter Teil."]) == ["[panicked]Erster Teil.", "[panicked]Zweiter Teil."]
+
+    # Automatik: nur die ruhige Auswahl, im Drehbuch wie beim Vorlesen
+    assert regie.tags_pruefen("[shouting]" + text, text) == ""
+    assert regie.tags_pruefen("[serious]Moment. [cough]Weniger ist schlecht?", text) == "[serious]Moment. Weniger ist schlecht?"
+    for tag in nur_von_hand:
+        assert f"[{tag}]" not in prompts.TAGS_DE and tag not in vorlesen.REGIE_SYSTEM, tag
+    turns = [{"text": "Erster Abschnitt."}]
+    uebernommen = vorlesen.abschnitte_uebernehmen(turns, [{"regie": "", "stimme": "[like dracula]Erster [snorts]Abschnitt."}])
+    assert uebernommen["ok"] and turns[0]["stimme"] == "[like dracula]Erster [snorts]Abschnitt." and turns[0]["text"] == "Erster Abschnitt."
+
+    # die Oberfläche bekommt die ganze Liste, die ruhige Auswahl und die Bezeichnungen
+    tags = TestClient(app, base_url="http://127.0.0.1:8765").get("/api/voices").json()["tags"]
+    assert tags["steuerung"] == list(regie.TAGS_STEUERUNG_ALLE) and tags["geraeusch"] == list(regie.TAGS_GERAEUSCH_ALLE)
+    assert sorted(tags["automatik"]) == sorted(regie.TAGS_STEUERUNG + regie.TAGS_GERAEUSCH) and tags["namen"] == regie.TAG_NAMEN
+
+    # Ausreißer-Schutz: läuft die Stimme mit einem neuen Tag weg, gilt am Ende der Text ohne Tags
+    class Stimme:
+        def __init__(self, laengen):
+            self.laengen, self.gehoert = laengen, []
+
+        def synth(self, text, speaker, instruct, language, out):
+            self.gehoert.append(text)
+            dauer = self.laengen.get(text, 2.0)
+            audio.write_wav(out, np.full(int(24000 * dauer), 0.1, dtype=np.float32), 24000)
+            return {"ok": True, "audio_s": dauer, "proc_s": 0.0}
+
+    getaggt, out = "[deep and loud shouting]Moment. [snorts]Weniger ist schlecht?", str(tmp_path / "z.wav")
+    assert render._erwartet(getaggt) == render._erwartet(text) + 1.2, "auch ein neues Geräusch verlängert die erwartete Dauer"
+    w = Stimme({getaggt: 118.0, text: 2.1})
+    res = render.synth_line(w, getaggt, "x", "Grund.", "German", out, ((text, "Grund."), (text, "")))
+    assert w.gehoert == [getaggt, getaggt, text] and res["audio_s"] == 2.1
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["z.wav"]
 
 
 def test_tags_fehler_erklaert_den_grund():
