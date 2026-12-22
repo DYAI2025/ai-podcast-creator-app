@@ -68,6 +68,12 @@ VOICES: dict[str, dict] = {
 }
 
 
+def nimmt_tags(schluessel: str) -> bool:
+    """Emotions- und Geräusch-Tags im Text kennen laut Alibaba nur die Qwen-Audio-Modelle 3.0 und 3.1."""
+    v = stimme(schluessel) if schluessel else None
+    return bool(v) and str(v.get("model", "")).startswith(("qwen-audio-3.0-", "qwen-audio-3.1-"))
+
+
 class CloudError(Exception):
     pass
 

@@ -52,9 +52,18 @@ def _clean_line(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def _clean_stimme(text: str) -> str:
+    """Wie _clean_line, aber die Tags in eckigen Klammern bleiben stehen."""
+    t = re.sub(r"[*_#`]+", "", str(text or "")).replace("…", "...")
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
     turns = []
-    for t in raw_turns or []:
+    raw_turns = [t for t in (raw_turns or []) if isinstance(t, dict)]
+    max_geraeusche = max(1, len(raw_turns) // 5)  # Geräusche höchstens in jedem fünften Beitrag
+    n_geraeusche = 0
+    for t in raw_turns:
         if not isinstance(t, dict):
             continue
         sp = str(t.get("sprecher") or "").strip().upper()
@@ -67,16 +76,53 @@ def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
             beat = int(t.get("beat") or 0)
         except (TypeError, ValueError):
             beat = 0
+        stimme = regie.tags_pruefen(_clean_stimme(t.get("stimme")), text, geraeusche=n_geraeusche < max_geraeusche)
+        n_geraeusche += regie.geraeusche_in(stimme)
         turns.append(
             {
                 "sprecher": sp,
                 "text": text,
-                "regie": regie.kuerzen(regie.betonung_pruefen(_clean_line(t.get("regie")), text)),
+                "stimme": stimme,
+                "regie": regie.fuer_stimme(_clean_line(t.get("regie")), text),
                 "beat": beat,
                 "fakten": [str(x) for x in (t.get("fakten") or []) if str(x) in valid_fact_ids],
             }
         )
-    return turns
+    return regie.betonung_begrenzen(turns)
+
+
+KURZER_SATZ = 7  # Wörter; darunter gilt ein Satz als kurz
+ERKLAERT_AB = 12  # Wörter; ab hier erklärt ein Beitrag etwas, darunter ist er Einwurf oder Reaktion
+
+
+def sprechfluss(turns: list[dict]) -> dict:
+    """Misst, ob das Gespräch in Bögen geschrieben ist oder in Stakkato.
+
+    Für die Stimme ist jeder Punkt ein Schlusston mit Pause. Reiht ein Beitrag viele kurze Sätze aneinander, klingt er
+    abgelesen, egal wie gut die Stimme ist. Gezählt wird nur in Beiträgen, die etwas erklären; Einwürfe dürfen kurz sein."""
+    laengen, kette_max = [], 0
+    for t in turns:
+        text = str(t.get("text") or "")
+        if len(text.split()) < ERKLAERT_AB:
+            continue
+        kette = 0
+        for satz in re.split(r"(?<=[.!?])\s+", text):
+            n = len(satz.split())
+            if not n:
+                continue
+            laengen.append(n)
+            kette = kette + 1 if n < KURZER_SATZ else 0
+            kette_max = max(kette_max, kette)
+    if not laengen:
+        return {"saetze": 0, "woerter_je_satz": 0.0, "anteil_kurz": 0.0, "laengste_kette": 0, "abgehackt": False}
+    anteil = sum(1 for n in laengen if n < KURZER_SATZ) / len(laengen)
+    return {
+        "saetze": len(laengen),
+        "woerter_je_satz": round(sum(laengen) / len(laengen), 1),
+        "anteil_kurz": round(anteil, 2),
+        "laengste_kette": kette_max,
+        "abgehackt": anteil > 0.4 or kette_max >= 4,
+    }
 
 
 def _budget_contexts(contexts: list[dict], max_chars: int, log: Log) -> list[dict]:
@@ -177,6 +223,11 @@ def make_script(
         raise llm.LLMError("Das Skript enthält zu wenige Redebeiträge.")
     n_words = sum(len(t["text"].split()) for t in turns)
     log(f"Skript: {len(turns)} Beiträge, {n_words} Wörter (Ziel {words}).")
+    fluss = sprechfluss(turns)
+    mittel = f"{fluss['woerter_je_satz']:.1f}".replace(".", ",")
+    log(f"Sprechfluss: im Mittel {mittel} Wörter je Satz in den Erklärpassagen, {fluss['anteil_kurz']:.0%} kurze Sätze, längste Kette {fluss['laengste_kette']}.")
+    if fluss["abgehackt"]:
+        log("Achtung: Das Skript ist abgehackt geschrieben (viele kurze Sätze hintereinander). Vertont klingt das eher vorgelesen als gesprochen.")
     used = {x for t in turns for x in t["fakten"]}
     progress("skript", 1.0)
 
@@ -198,6 +249,7 @@ def make_script(
             "fakten_im_skript": len(used),
             "woerter": n_words,
             "ziel_woerter": words,
+            "sprechfluss": fluss,
         },
         "llm": {
             "backend": settings.get("llm_backend"),

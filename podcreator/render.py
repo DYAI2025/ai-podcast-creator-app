@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shutil
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -44,22 +46,48 @@ def instruct_for(host: dict, regie: str, settings: dict, regie_lang: str) -> str
     return " ".join(x for x in (persona, regie) if x)
 
 
+def _erwartet(text: str) -> float:
+    """Erwartete Länge in Sekunden: Wortlaut ohne Tags, dazu gut eine Sekunde je Geräusch-Tag."""
+    return max(0.6, len(regie.ohne_tags(text)) * 0.068) + 1.2 * regie.geraeusche_in(text)
+
+
 def _plausible(text: str, dur: float) -> bool:
     """Fängt Ausreißer der Synthese ab: viel zu kurzes oder endlos laufendes Audio."""
-    expected = max(0.6, len(text) * 0.068)
+    expected = _erwartet(text)
     return 0.3 * expected <= dur <= 3.0 * expected + 4.0
 
 
-def synth_line(worker, text: str, speaker: str, instruct: str, language: str, out: str) -> dict:
-    last = None
-    for _ in range(2):
+def _abweichung(text: str, dur: float) -> float:
+    return abs(math.log(max(dur, 0.01) / _erwartet(text)))
+
+
+def synth_line(worker, text: str, speaker: str, instruct: str, language: str, out: str, ersatz: tuple = ()) -> dict:
+    """Spricht eine Zeile. Ist das Ergebnis unplausibel (etwa zwei Minuten Lautieren statt drei Sekunden Sprache),
+    wird neu gesprochen: zuerst genauso, dann mit den Ersatz-Fassungen (Text ohne Tags, nur Grundhaltung, ohne Anweisung).
+    Ein Ersatz ist eine Anweisung oder ein Paar (Text, Anweisung). Klappt keiner, bleibt der Versuch,
+    dessen Länge am besten zum Text passt."""
+    fassungen = [(text, instruct), (text, instruct)]
+    for e in ersatz:
+        f = tuple(e) if isinstance(e, (tuple, list)) else (text, e)
+        if f not in fassungen:
+            fassungen.append(f)
+    versuche = []
+    for k, (txt, ins) in enumerate(fassungen):
+        ziel = out if k == 0 else f"{out}.v{k}.wav"
         try:
-            last = worker.synth(text, speaker, instruct, language, out)
+            res = worker.synth(txt, speaker, ins, language, ziel)
         except cloud_tts.CloudError as exc:
             raise tts.TTSError(str(exc)) from exc
-        if _plausible(text, last["audio_s"]):
-            return last
-    return last  # zweimal unplausibel: nehmen, was da ist, statt die Folge zu verlieren
+        versuche.append((ziel, res, txt))
+        if _plausible(txt, res["audio_s"]):
+            break
+    ziel, res, _ = min(versuche, key=lambda v: _abweichung(v[2], v[1]["audio_s"]))
+    if ziel != out:
+        shutil.move(ziel, out)
+    for z, _, _ in versuche:
+        if z != out:
+            Path(z).unlink(missing_ok=True)
+    return res
 
 
 def render(
@@ -85,18 +113,24 @@ def render(
     index_file = seg_dir / "index.json"
     index = json.loads(index_file.read_text("utf-8")) if index_file.exists() else {}
 
-    plan = []  # (turn_idx, datei, text, stimme, instruct, hash)
+    plan = []  # (turn_idx, datei, text, stimme, instruct, hash, ersatz)
     for i, turn in enumerate(ep["turns"]):
         host = hosts[turn["sprecher"]]
         voice = voice_for(host, settings)
-        for j, chunk in enumerate(audio.split_text(turn["text"])):
-            if not re.search(r"[^\W_]", chunk):  # nur Zeichen ohne Laut (etwa "---"): die Stimme lehnt so etwas ab
+        # Tags im Text nur, wo die Stimme sie kennt (Qwen-Audio-Modelle in der Cloud) und sie zum Wortlaut passen
+        getaggt = regie.tags_pruefen(turn.get("stimme", ""), turn["text"], max_geraeusche=99) if cloud and cloud_tts.nimmt_tags(voice) else ""
+        stuecke = regie.tags_fortfuehren(audio.split_text(getaggt)) if getaggt else audio.split_text(turn["text"])
+        for j, chunk in enumerate(stuecke):
+            if not re.search(r"[^\W_]", regie.ohne_tags(chunk)):  # nur Zeichen ohne Laut (etwa "---"): die Stimme lehnt so etwas ab
                 continue
+            sauber = regie.ohne_tags(chunk)
             # lange Beiträge werden geteilt; die Betonung eines Wortes gilt nur für das Stück, in dem es steht
-            ins = instruct_for(host, regie.betonung_pruefen(turn.get("regie", ""), chunk), settings, regie_lang)
+            ins = instruct_for(host, regie.fuer_stimme(turn.get("regie", ""), sauber), settings, regie_lang)
+            grund = instruct_for(host, "", settings, regie_lang)
+            ersatz = ((sauber, ins), (sauber, grund), (sauber, "")) if sauber != chunk else (grund, "")
             tempo = str(cloud_tts.tempo_wert(host.get("cloud_rate"))) if cloud else ""
             h = hashlib.sha1("|".join((engine, voice, ins, tempo, language, chunk)).encode()).hexdigest()
-            plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h))
+            plan.append((i, f"{i:04d}_{j}.wav", chunk, voice, ins, h, ersatz))
 
     todo = [p for p in plan if not (index.get(p[1]) == p[5] and (seg_dir / p[1]).exists())]
     total_chars = sum(len(p[2]) for p in plan) or 1
@@ -116,9 +150,9 @@ def render(
         finished = 0
 
         def one(item):
-            i, name, chunk, speaker, ins, _h = item
+            i, name, chunk, speaker, ins, _h, ersatz = item
             try:
-                return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name))
+                return item, synth_line(worker, chunk, speaker, ins, language, str(seg_dir / name), ersatz)
             except tts.TTSError as exc:  # sagen, an welcher Stelle es hakt
                 stelle = chunk[:60] + ("…" if len(chunk) > 60 else "")
                 raise tts.TTSError(f"{exc} Betroffen: {'Abschnitt' if lesung else 'Zeile'} {i + 1}, „{stelle}“.") from exc
@@ -135,7 +169,7 @@ def render(
                 done, running = wait(running, timeout=1.0, return_when=FIRST_COMPLETED)
                 for fut in done:
                     try:
-                        (_i, name, chunk, _sp, _ins, h), res = fut.result()
+                        (_i, name, chunk, _sp, _ins, h, _ersatz), res = fut.result()
                     except tts.TTSError:
                         if cancelled():
                             raise Cancelled() from None
@@ -161,6 +195,7 @@ def render(
     pieces: list[np.ndarray] = []
     pos = 0
     prev_text, prev_beat = None, None
+    roh: dict[int, np.ndarray] = {}
     for i, turn in enumerate(ep["turns"]):
         chunks = []
         for p in (p for p in plan if p[0] == i):
@@ -172,7 +207,17 @@ def render(
         innen = 0.3 if lesung else 0.14  # Pause, wo ein langer Abschnitt für die Synthese geteilt wurde
         for c in chunks[1:]:
             joined = np.concatenate([joined, np.zeros(int(innen * sr), dtype=np.float32), c])
-        joined = audio.level(joined)
+        roh[i] = joined
+    # Lautheit je Stimme über die ganze Folge: beide Stimmen gleich laut, aber leise und nachdrückliche Beiträge bleiben unterscheidbar
+    bezug = {}
+    for sprecher in {t["sprecher"] for t in ep["turns"]}:
+        alle = [a for i, a in roh.items() if ep["turns"][i]["sprecher"] == sprecher]
+        if alle:
+            bezug[sprecher] = audio.rms_db(np.concatenate(alle))
+    for i, turn in enumerate(ep["turns"]):
+        if i not in roh:
+            continue
+        joined = audio.level_relativ(roh[i], bezug[turn["sprecher"]])
         if turn.get("pause_vor") is not None:
             gap = float(turn["pause_vor"])
         else:

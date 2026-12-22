@@ -43,6 +43,41 @@ def betonung_pruefen(regie: str, text: str) -> str:
     return r[0].upper() + r[1:]
 
 
+def betonung_begrenzen(turns: list[dict], je_beat: int = 1) -> list[dict]:
+    """Lässt „Betonung auf «Wort»“ höchstens je_beat-mal pro Beat stehen, und zwar die letzte: dort läuft ein Beat auf sein Ziel zu.
+
+    Gemessen am 22.12.2026 an einer gehörten Folge: 30 von 61 Beiträgen hatten ein betontes Wort. Ist jedes zweite
+    Stück betont, trägt keine Betonung mehr Bedeutung, und sie wirkt zufällig."""
+    behalten: dict = {}
+    for i, t in enumerate(turns):
+        if _BETONUNG.search(t.get("regie") or ""):
+            behalten.setdefault(t.get("beat"), []).append(i)
+    bleibt = {i for stellen in behalten.values() for i in stellen[-je_beat:]}
+    aus = []
+    for i, t in enumerate(turns):
+        if i not in bleibt and _BETONUNG.search(t.get("regie") or ""):
+            t = {**t, "regie": betonung_pruefen(t["regie"], "")}
+        aus.append(t)
+    return aus
+
+
+# Anweisungen, die ein Geräusch oder eine Handlung verlangen („stutzt hörbar“, „lacht“), bringen die Cloud-Stimme dazu,
+# minutenlang weiterzulauten (gemessen am 20.12.2026: 118 s statt 3 s). Solche Teile fallen weg.
+_GERAEUSCH = re.compile(r"\b(?:hörbar\w*|seufz\w*|lach\w*|gelächter|räusper\w*|stutz\w*|atm\w*|atem\w*|kicher\w*|hust\w*|schnaub\w*|gähn\w*|schluchz\w*|stöhn\w*|summ\w*)", re.I)
+
+
+def ohne_geraeusche(regie: str) -> str:
+    """Entfernt die Teile der Anweisung (zwischen Kommas), die ein Geräusch oder eine Handlung beschreiben."""
+    teile = [t.strip() for t in re.split(r"[,;]", (regie or "").strip().rstrip("."))]
+    behalten = [t for t in teile if t and not _GERAEUSCH.search(t)]
+    return ", ".join(behalten) + "." if behalten else ""
+
+
+def fuer_stimme(regie: str, text: str) -> str:
+    """Die Anweisung so, wie sie an die Stimme geht: ohne Geräusche, Betonung nur auf Wörter im Text, gekürzt."""
+    return kuerzen(betonung_pruefen(ohne_geraeusche(regie), text))
+
+
 def kuerzen(regie: str, max_zeichen: int = MAX_ZEICHEN) -> str:
     """Kürzt an einer Komma- oder Wortgrenze statt mitten im Wort."""
     regie = (regie or "").strip()
@@ -54,3 +89,88 @@ def kuerzen(regie: str, max_zeichen: int = MAX_ZEICHEN) -> str:
         if pos > max_zeichen // 2:
             return schnitt[:pos].rstrip(" ,;") + "."
     return schnitt.rstrip(" ,;") + "."
+
+
+# Tags im Text nach dem Schema von Alibaba (Model Studio, „Emotion and nonverbal tags“, gelesen am 20.12.2026),
+# gültig für qwen-audio-3.1-tts-flash und -plus sowie 3.0. Ein Steuer-Tag gilt bis zum nächsten Steuer-Tag,
+# ein Geräusch-Tag setzt an seiner Stelle ein Geräusch. Die App lässt nur eine Auswahl zu, die zu einem
+# ruhigen Gespräch passt; Schreien, Weinen, Panik, ASMR und „Dracula“ bleiben draußen.
+TAGS_STEUERUNG = (
+    "curious", "amazed", "excited", "serious", "empathetic", "sarcastic", "mischievously",
+    "reluctantly", "sad", "tired", "bored", "whispers", "very slowly", "very fast",
+)
+TAGS_GERAEUSCH = ("laughing", "giggles", "sighing", "gasp", "clears throat")
+_TAG = re.compile(r"\[([a-z][a-z ]*[a-z])\]")
+
+
+def ohne_tags(text: str) -> str:
+    """Der gesprochene Wortlaut ohne Tags, Leerraum vereinheitlicht."""
+    return re.sub(r"\s+", " ", _TAG.sub(" ", text or "")).strip()
+
+
+def _gleich(a: str, b: str) -> bool:
+    # Tags stehen manchmal mit, manchmal ohne Leerzeichen am Wort: verglichen wird der Wortlaut ohne Leerraum vor Satzzeichen
+    norm = lambda s: re.sub(r"\s+([,.;:!?…])", r"\1", re.sub(r"\s+", " ", s)).strip()
+    return norm(a) == norm(b)
+
+
+def tags_pruefen(getaggt: str, text: str, geraeusche: bool = True, max_geraeusche: int = 1) -> str:
+    """Prüft die Fassung mit Tags gegen den Text. Zurück kommt die bereinigte Fassung oder "" (dann gilt der Text ohne Tags).
+
+    Erlaubt sind nur Tags aus den Listen oben. Ein Geräusch-Tag am Ende fällt weg (dort lief die Stimme in Versuchen weiter),
+    ebenso Tags direkt hintereinander bis auf den ersten. Ohne Tags muss der Wortlaut Zeichen für Zeichen gleich sein."""
+    getaggt = (getaggt or "").strip()
+    if not getaggt or not _TAG.search(getaggt) or not _gleich(ohne_tags(getaggt), text):
+        return ""
+    erlaubt = set(TAGS_STEUERUNG) | (set(TAGS_GERAEUSCH) if geraeusche else set())
+    teile = re.split(r"(\[[a-z][a-z ]*[a-z]\])", getaggt)
+    aus, n_geraeusch, letzter_war_tag = [], 0, False
+    for t in teile:
+        m = _TAG.fullmatch(t)
+        if not m:
+            if t.strip():
+                letzter_war_tag = False
+            aus.append(t)
+            continue
+        name = m.group(1)
+        if name not in erlaubt or letzter_war_tag:
+            continue
+        if name in TAGS_GERAEUSCH:
+            if n_geraeusch >= max_geraeusche:
+                continue
+            n_geraeusch += 1
+        aus.append(t)
+        letzter_war_tag = True
+    r = "".join(aus).strip()
+    while (m := re.search(r"\s*\[([a-z][a-z ]*[a-z])\]\s*$", r)):  # nichts mehr nach dem letzten Tag
+        r = r[: m.start()].rstrip()
+    if not _TAG.search(r) or not _gleich(ohne_tags(r), text):
+        return ""
+    return r
+
+
+def tags_fehler(getaggt: str, text: str) -> str:
+    """Erklärt, warum eine von Hand getaggte Fassung nicht passt; leer, wenn sie passt."""
+    fremd = [m.group(0) for m in re.finditer(r"\[([^\[\]]*)\]", getaggt or "") if m.group(1) not in TAGS_STEUERUNG + TAGS_GERAEUSCH]
+    if fremd:
+        return "Diese Tags kennt die Stimme nicht: " + ", ".join(dict.fromkeys(fremd)) + "."
+    if not _gleich(ohne_tags(getaggt), text):
+        return "Der Wortlaut weicht vom Text ab. Es dürfen nur Tags dazukommen."
+    return ""
+
+
+def geraeusche_in(text: str) -> int:
+    return sum(1 for m in _TAG.finditer(text or "") if m.group(1) in TAGS_GERAEUSCH)
+
+
+def tags_fortfuehren(stuecke: list[str]) -> list[str]:
+    """Ein langer Beitrag wird geteilt; der Steuer-Tag, der am Ende eines Stücks gilt, steht im nächsten vorn."""
+    aus, aktiv = [], None
+    for s in stuecke:
+        if aktiv and not re.match(r"\s*\[", s):
+            s = f"[{aktiv}]{s}"
+        for m in _TAG.finditer(s):
+            if m.group(1) in TAGS_STEUERUNG:
+                aktiv = m.group(1)
+        aus.append(s)
+    return aus

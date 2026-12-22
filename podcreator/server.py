@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, stimmen, tts, vorlesen
+from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, regie, stimmen, tts, vorlesen
 
 app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
 _LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -80,6 +80,7 @@ def formats():
 def voices():
     out = {sex: [(k, v["label"]) for k, v in cloud_tts.VOICES.items() if v["sex"] == sex] for sex in ("f", "m")}
     out["ohne_regie"] = [k for k, v in cloud_tts.VOICES.items() if not v.get("regie")]  # nehmen keine Sprechanweisung an
+    out["tags"] = {"steuerung": list(regie.TAGS_STEUERUNG), "geraeusch": list(regie.TAGS_GERAEUSCH)}  # Alibaba-Schema, unsere Auswahl
     out["eigene"] = [{"key": e["schluessel"], "label": e["name"], "cloud": e["cloud"], "lokal": e["lokal"]} for e in stimmen.alle()]
     return out
 
@@ -186,6 +187,7 @@ class VorlesenIn(BaseModel):
     cloud_rate: float | None = None
     stil: str | None = None
     betonung: bool = False  # je Abschnitt eine Sprechanweisung vom Sprachmodell; kostet einen Aufruf
+    feinschnitt: bool = False  # erst Vorschlag für Tags und Regie je Abschnitt, vertont wird nach dem Anpassen
 
 
 @app.post("/api/vorlesen")
@@ -211,7 +213,11 @@ def vorlesen_starten(body: VorlesenIn):
     if body.stil is not None:
         wahl["stil"] = body.stil.strip()[: vorlesen.MAX_STIL]
     _busy_check()
-    if body.betonung and not llm.status(s)["ready"]:
+    if body.feinschnitt and s.get("tts_engine") == "mlx_clone":
+        raise HTTPException(422, "Tags und Regie je Abschnitt nehmen nur die Cloud-Stimmen an.")
+    if body.feinschnitt and not cloud_tts.nimmt_tags(wahl["cloud_voice"]) and s.get("tts_engine") == "dashscope":
+        raise HTTPException(422, "Diese Stimme nimmt keine Tags an. Für den Feinschnitt eine andere Cloud-Stimme wählen.")
+    if body.betonung and not body.feinschnitt and not llm.status(s)["ready"]:
         raise HTTPException(422, "Für die Betonung je Abschnitt fehlt der Zugang zum Sprachmodell (Einstellungen, Zugänge).")
     config.save_settings({"vorlesen": wahl})  # die nächste Lesung startet mit derselben Wahl
     weiblich = (cloud_tts.stimme(wahl["cloud_voice"]) or {}).get("sex") == "f"
@@ -229,7 +235,10 @@ def vorlesen_starten(body: VorlesenIn):
         ep = library.create_lesung(body.titel, text, vorleser)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    job = jobs.submit("vorlesen", {"episode_id": ep["id"], "betonung": body.betonung})
+    if body.feinschnitt:  # ohne Sprachmodell gibt es keinen Vorschlag, die Felder bleiben zum Selbersetzen leer
+        job = jobs.submit("vorlesen", {"episode_id": ep["id"], "betonung": bool(llm.status(s)["ready"]), "nur_planen": True})
+    else:
+        job = jobs.submit("vorlesen", {"episode_id": ep["id"], "betonung": body.betonung})
     job.result = {"episode_id": ep["id"]}
     return job.view()
 
@@ -288,6 +297,35 @@ def podcast_render(ep_id: str):
     _episode(ep_id)
     _busy_check()
     return jobs.submit("vertonen", {"episode_id": ep_id}).view()
+
+
+class AbschnittIn(BaseModel):
+    regie: str = ""
+    stimme: str = ""  # der Wortlaut des Abschnitts mit Tags; leer heißt ohne Tags
+
+
+class AbschnitteIn(BaseModel):
+    abschnitte: list[AbschnittIn]
+
+
+@app.put("/api/podcasts/{ep_id}/abschnitte")
+def podcast_abschnitte(ep_id: str, body: AbschnitteIn):
+    """Feinschnitt einer Lesung: Tags und Regie je Abschnitt. Der Text selbst lässt sich hier nicht ändern."""
+    ep = _episode(ep_id)
+    if ep.get("art") != "vorlesen":
+        raise HTTPException(422, "Tags und Regie von Hand gibt es nur für Lesungen.")
+    a = jobs.active()
+    if a and a.result.get("episode_id") == ep_id:
+        raise HTTPException(409, "Diese Lesung wird gerade bearbeitet.")
+    try:
+        res = vorlesen.abschnitte_uebernehmen(ep["turns"], [x.model_dump() for x in body.abschnitte])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if not res["ok"]:
+        raise HTTPException(422, " ".join(res["fehler"]))
+    ep["regie_sprache"] = "de"
+    library.store(ep)
+    return {"hinweise": res["hinweise"], "abschnitte": [{"regie": t.get("regie", ""), "stimme": t.get("stimme", "")} for t in ep["turns"]]}
 
 
 @app.delete("/api/podcasts/{ep_id}")

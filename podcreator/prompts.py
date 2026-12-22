@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from . import regie
+
 FORMATS: dict[str, dict] = {
     "kritisch": {
         "label": "Kritisch auseinandersetzen",
@@ -114,6 +116,11 @@ JONAS: neugierig-skeptisch, genau, trockener Humor. Er will es wirklich wissen, 
 Die beiden kennen sich lange und mögen sich. Gerade deshalb schonen sie sich nicht: Sie fallen sich ins Wort, ziehen sich auf, widersprechen direkt und nehmen einander ernst."""
 
 
+TAGS_DE = '\n\nTAGS FÜR DIE STIMME: Zusätzlich zur Regie kannst du im Feld "stimme" denselben Beitrag mit Tags zurückgeben, nach dem Schema der Qwen-Stimme. Der Wortlaut bleibt Zeichen für Zeichen gleich wie in "text"; du fügst nur Tags in eckigen Klammern ein, klein geschrieben, genau so geschrieben wie hier. Steuer-Tags stehen vor dem Text, dessen Ton sie setzen, und gelten bis zum nächsten Steuer-Tag: {steuer}. Geräusch-Tags setzen an ihrer Stelle ein Geräusch und stehen an einer natürlichen Stelle mitten im Beitrag, nie am Ende: {geraeusch}. Beispiele: "[curious]Moment. Weniger ist schlecht?" oder "Das hat er wirklich gesagt. [giggles]Ich konnte es nicht glauben." Pro Beitrag höchstens ein Steuer-Tag am Anfang und ein Wechsel, höchstens ein Geräusch-Tag, Geräusche insgesamt in höchstens jedem fünften Beitrag. Tags verstärken, was der Text schon sagt; sie ersetzen ihn nicht. Andere Tags gibt es nicht. Wo kein Tag passt, bleibt "stimme" leer.'.format(
+    steuer=", ".join(f"[{t}]" for t in regie.TAGS_STEUERUNG), geraeusch=", ".join(f"[{t}]" for t in regie.TAGS_GERAEUSCH)
+)
+
+
 def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool, regie_de: bool = False) -> str:
     f = FORMATS[fmt]
     fact_lines = "\n".join(f'{x["id"]}: {x["aussage"]}' for x in facts) or "(keine)"
@@ -122,16 +129,24 @@ def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words:
     n_turns = max(16, round(words / 24))
     regie = (
         'Gib jedem Beitrag im Feld "regie" eine Regieanweisung, wie sie eine Sprechregisseurin im Studio geben würde: auf Deutsch, in normaler Sprache, '
-        'sechs bis sechzehn Wörter, höchstens 110 Zeichen. Sie geht ins Anweisungsfeld der Stimme und sagt, wie der Satz gemeint ist: '
-        'die Haltung oder das Gefühl dahinter (verschmitzt, ungläubig, nachdenklich, leise betroffen, trocken, neugierig), das Tempo '
-        '(ruhig, etwas schneller, kleine Pause vor dem Schluss) und, wo ein einzelnes Wort den Sinn trägt, genau dieses Wort in der Form '
-        '„Betonung auf «Wort»“. Das Wort in «» steht genau so im Text dieses Beitrags; höchstens ein betontes Wort pro Beitrag. '
-        'Beispiele: "Ruhig, ein bisschen verschmitzt, Betonung auf «nie»." oder "Ungläubig, hakt nach, wird zum Ende hin leiser." '
-        'oder "Nachdenklich, langsamer, lässt den letzten Satz wirken." oder "Trocken, mit hörbarem Schmunzeln, Betonung auf «natürlich».". '
-        'Die Regie folgt der Stimmung des Beats und dem, was der andere gerade gesagt hat, und wechselt von Beitrag zu Beitrag; '
-        'zwei gleiche Anweisungen hintereinander gibt es nicht. Der Grundton bleibt ein echtes Gespräch am Tisch, nicht Bühne und nicht Werbung: '
-        'Gefühl ja, Übertreibung nein. Mehr Nachdruck ("Bestimmt, lässt nicht locker.") nur an den Stellen mit Spannung 4 oder 5. '
+        'sechs bis sechzehn Wörter, höchstens 110 Zeichen. Sie geht ins Anweisungsfeld der Stimme. Die Stimme spricht jeden Beitrag einzeln '
+        'und kennt weder den Beitrag davor noch den Verlauf des Gesprächs: Die Regie ist das Einzige, was ihr sagt, was hier gerade passiert. '
+        'Ein bloßes Stimmungswort reicht deshalb nicht. Beschreib die Bewegung des Beitrags: woher er kommt (antwortet, hakt ein, widerspricht, '
+        'nimmt den Faden wieder auf, denkt laut weiter), wohin er läuft (baut auf, steuert auf den Schluss zu, lässt ausklingen, bleibt am Ende offen) '
+        'und mit welcher Haltung (verschmitzt, ungläubig, nachdenklich, leise betroffen, trocken, neugierig). '
+        'Beispiele: "Nimmt die Frage auf, erklärt in einem Zug, zum Schluss hin bestimmter." oder "Hakt sofort ein, ungläubig, die Stimme geht am Ende hoch." '
+        'oder "Denkt laut weiter, erst zögernd, dann immer sicherer." oder "Trockener Einwurf, beiläufig, fast nebenbei." '
+        'oder "Wird langsamer und leiser, lässt den letzten Satz wirken.". '
+        'Die Haltung eines Hosts trägt über mehrere Beiträge. Sie ändert sich nur, wenn im Gespräch etwas passiert: eine Überraschung, ein Widerspruch, '
+        'der Wendepunkt. Ein neuer Ton ohne Anlass ist ein Fehler; aufeinanderfolgende Anweisungen eines Hosts dürfen sich ähneln. '
+        'Über einen Beat hinweg folgt die Energie dem Spannungswert: bei Spannung 1 und 2 gelassen und nah, bei 4 und 5 dichter, schneller, mit mehr Nachdruck '
+        '("Bestimmt, lässt nicht locker."). '
+        'Ein einzelnes Wort zu betonen ist die Ausnahme: höchstens einmal pro Beat, an der Stelle, auf die der Beat zuläuft, in der Form „Betonung auf «Wort»“. '
+        'Das Wort in «» steht genau so im Text dieses Beitrags. Überall sonst trägt der Satzbau die Betonung, nicht die Regie. '
+        'Die Regie beschreibt nur, wie die Worte gesprochen werden, nie ein Geräusch oder eine Handlung: nicht „hörbar“, „lacht“, „seufzt“, „stutzt“, „räuspert sich“, „atmet“. '
+        'Der Grundton ist ein echtes Gespräch am Tisch, frei gesprochen, nicht vorgelesen, nicht Bühne und nicht Werbung: Gefühl ja, Übertreibung nein. '
         'Keine Wörter wie begeistert, euphorisch, dramatisch, übertrieben, laut oder schreiend.'
+        + TAGS_DE
         if regie_de
         else 'Gib jedem Beitrag im Feld "regie" eine kurze englische Sprechanweisung für die Sprachsynthese, drei bis zehn Wörter zu Gefühl und Tempo, zum Beispiel "Amused, quick, teasing." oder "Quiet, serious, slowing down.". Wechsle die Regie mit der Stimmung des Beats.'
     )
@@ -164,9 +179,11 @@ SO KLINGT ES NACH ZWEI MENSCHEN:
 - Reibung: Die beiden sind nicht ständig einer Meinung. Zustimmung muss man sich verdienen: Auf eine Behauptung folgt öfter „Woher weißt du das?“, „Das reicht mir nicht“ oder ein Gegenbeispiel als ein „Stimmt“. Bestätigungsfloskeln wie „Genau“, „Absolut“, „Guter Punkt“ kommen höchstens zweimal in der ganzen Folge vor.
 - Die Hörer sind dabei: Sprich sie direkt mit du an, am Anfang, an Wendepunkten und am Schluss. Stell ihnen Fragen, lass sie raten, bevor die Auflösung kommt, und sag ihnen, worauf sie gleich achten sollen.
 - Spannung: Halte dich an die Spannungswerte im Storyboard. Wirf Fragen auf, bevor du sie beantwortest. Setz vor Themenwechseln einen kleinen Cliffhanger. Der Wendepunkt muss hörbar sein: Einer der beiden ändert dort erkennbar seine Einschätzung.
-- Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und kurze Sätze, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen.
-- Fürs Ohr geschrieben, nicht fürs Auge: ein Gedanke pro Satz, die meisten Sätze unter fünfzehn Wörtern, kein Satz über fünfundzwanzig. Keine Schachtelsätze, keine Einschübe zwischen Subjekt und Verb, keine Aufzählungslisten, keine Abkürzungen.
-- Das wichtige Wort ans Satzende: Im Deutschen landet die Betonung von selbst am Ende des Satzes. Stell das Wort, auf das es ankommt, also nach hinten, und lass danach nichts Unwichtiges mehr folgen. Lieber „Dem See fehlt etwas: Nährstoffe.“ als „Nährstoffe fehlen dem See, wie man inzwischen weiß.“ Eine Pointe bekommt einen eigenen kurzen Satz.
+- Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und den Bau des Satzes, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen; Tags stehen nur im Feld „stimme“.
+- Sprechfluss statt Stakkato: Menschen reden in Bögen, nicht in Einzelsätzen. Ein Gedanke läuft über mehrere Teilsätze, die mit „und“, „aber“, „weil“, „also“, „das heißt“, mit Komma, Doppelpunkt oder Gedankenstrich aneinanderhängen, und kommt erst am Ende zur Ruhe. Für die Stimme ist jeder Punkt ein Schlusston mit Pause: Setz ihn nur dort, wo der Gedanke wirklich landet. Eine Erklärung ist ein Bogen von fünfzehn bis fünfunddreißig Wörtern, nicht sechs Sätze zu je fünf Wörtern; wird sie länger, landet sie zwischendurch einmal mit einem Punkt und setzt mit „Und“ oder „Aber“ neu an. Innerhalb eines Beitrags stehen nie mehr als zwei kurze Sätze (unter sieben Wörtern) hintereinander. Falsch: „Also ein Programm. Gefüttert nur mit Gedichten. Und dann gibst du ihm einen Namen.“ Richtig: „Also ein Programm, gefüttert nur mit deinen eigenen Gedichten, und dann gibst du ihm auch noch einen Namen.“
+- Reihen statt schachteln: Die Bögen bleiben leicht zu sprechen, weil sie anreihen („erst …, dann …, und am Ende …“). Kein Einschub zwischen Subjekt und Verb, kein Nebensatz im Nebensatz, keine Aufzählungslisten, keine Abkürzungen. Fürs Ohr geschrieben, nicht fürs Auge.
+- Anlauf und Landung: Ein Bogen führt auf sein Ziel hin. Erst der Anlauf, dann die Landung: das Wort, auf das es ankommt, steht am Ende, und danach folgt nichts Unwichtiges mehr. Lieber „Dem See fehlt ausgerechnet das, was ihn jahrzehntelang krank gemacht hat: Nährstoffe.“ als „Nährstoffe fehlen dem See, wie man inzwischen weiß.“ Der kurze Satz, der allein steht, ist das stärkste Mittel und gehört an die zwei, drei Höhepunkte der Folge. Steht er überall, klingt alles gleich wichtig.
+- Gesprochen, nicht geschrieben: Beiträge setzen oft mitten im Gedanken des anderen an („Und genau da …“, „Ja, nur …“, „Wobei …“). Jemand setzt neu an oder verbessert sich („also, nein, anders:“). Ein Satz darf mit „Und“ oder „Aber“ beginnen.
 - Sprechsprache: gelegentlich „na ja“, „okay“, „warte mal“, aber sparsam. Zahlen und Einheiten so ausschreiben, wie man sie spricht („siebzehn Millionen“, „Prozent“, „zum Beispiel“). Fachwörter beim ersten Mal erklären.
 - Die beiden nennen sich gelegentlich beim Namen, aber nicht in jedem Beitrag.
 - Beginne mit dem Cold Open, nicht mit einer Begrüßung. Ende mit einem Gedanken zum Mitnehmen und einer kurzen Verabschiedung beider.
@@ -176,8 +193,8 @@ REGIE FÜR DIE STIMME: {regie}
 AUSGABE, genau dieses JSON-Schema:
 {{
   "turns": [
-    {{"sprecher": "MARA", "text": "…", "regie": "…", "beat": 1, "fakten": ["F3"]}},
-    {{"sprecher": "JONAS", "text": "…", "regie": "…", "beat": 1, "fakten": []}}
+    {{"sprecher": "MARA", "text": "…", "stimme": "[…]… oder leer", "regie": "…", "beat": 1, "fakten": ["F3"]}},
+    {{"sprecher": "JONAS", "text": "…", "stimme": "", "regie": "…", "beat": 1, "fakten": []}}
   ]
 }}
 "fakten" nennt die IDs der Tatsachen, die in diesem Beitrag ausgesprochen werden; bei reinen Reaktionen, Fragen und Überleitungen bleibt die Liste leer."""

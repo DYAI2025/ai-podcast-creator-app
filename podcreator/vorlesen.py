@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from . import regie
+
 MAX_ZEICHEN = 100_000
 # Eine Sprechanweisung nimmt der Dienst mit höchstens 200 Zeichen an (siehe cloud_tts._request)
 MAX_STIL = 200
@@ -125,10 +127,13 @@ REGIE_SYSTEM = (
     "die Haltung oder das Gefühl dahinter, das Tempo und, wo ein einzelnes Wort den Sinn trägt, genau dieses Wort in der Form "
     "„Betonung auf «Wort»“. Das Wort in «» steht genau so im Abschnitt; höchstens eins pro Abschnitt. "
     "Beispiele: „Ruhig, ein bisschen verschmitzt, Betonung auf «nie».“ oder „Nachdenklich, langsamer, lässt den Schluss wirken.“ "
-    "Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, nicht Bühne und nicht "
+    "Die Anweisung beschreibt nur, wie die Worte gesprochen werden, nie ein Geräusch oder eine Handlung: nicht „hörbar“, „lacht“, "
+    "„seufzt“, „stutzt“, „räuspert sich“, „atmet“. Du änderst den Text nicht und gibst ihn nicht wieder. Der Grundton ist ein natürliches Vorlesen, nicht Bühne und nicht "
     "Werbung: Gefühl ja, Übertreibung nein. Mehr Nachdruck nur, wo der Text selbst zuspitzt. Keine Wörter wie begeistert, "
-    "euphorisch, dramatisch, übertrieben, laut oder schreiend."
-)
+    "euphorisch, dramatisch, übertrieben, laut oder schreiend. "
+    "Zusätzlich kannst du je Abschnitt im Feld „ton“ einen Ton-Tag der Stimme wählen, genau eins dieser Wörter: {ton}. "
+    "Er steht vor dem Abschnitt und färbt ihn als Ganzes. Wähle ihn nur, wo der Abschnitt deutlich so klingt; sonst bleibt „ton“ leer."
+).format(ton=", ".join(regie.TAGS_STEUERUNG))
 REGIE_JE_AUFRUF = 60  # Abschnitte pro Anfrage, damit auch lange Texte in die Antwort passen
 
 
@@ -137,9 +142,43 @@ def regie_auftrag(abschnitte: list[str], stil: str) -> str:
     grund = f"Grundhaltung für den ganzen Text, von der Hörerin vorgegeben: {stil}\n\n" if stil else ""
     return (
         f"{grund}TEXT IN ABSCHNITTEN:\n{teile}\n\n"
-        'Antworte nur mit JSON: {"regie": [{"nr": 1, "anweisung": "…"}, …]}, '
+        'Antworte nur mit JSON: {"regie": [{"nr": 1, "anweisung": "…", "ton": "…"}, …]}, '
         f"genau ein Eintrag je Abschnitt, nr 1 bis {len(abschnitte)}."
     )
+
+
+MAX_GERAEUSCHE_JE_ABSCHNITT = 3  # von Hand gesetzt; der Ausreißer-Schutz beim Vertonen gilt trotzdem
+
+
+def abschnitte_uebernehmen(turns: list[dict], eingaben: list[dict]) -> dict:
+    """Übernimmt Regie und Tags, die im Feinschnitt je Abschnitt gesetzt wurden. Der Text der Abschnitte bleibt unangetastet.
+
+    Passt ein Abschnitt nicht, wird nichts übernommen und "fehler" nennt die Abschnitte. "hinweise" nennt Abschnitte,
+    deren Eingabe gekürzt wurde (Tag am Ende, Tag direkt nach Tag, zu viele Geräusche, Geräusch-Wörter in der Regie)."""
+    if len(eingaben) != len(turns):
+        raise ValueError(f"Erwartet {len(turns)} Abschnitte, gekommen sind {len(eingaben)}.")
+    fehler, hinweise, neu = [], [], []
+    for i, (t, e) in enumerate(zip(turns, eingaben), 1):
+        roh = re.sub(r"\s+", " ", str(e.get("stimme") or "")).strip()
+        stimme = ""
+        if roh:
+            grund = regie.tags_fehler(roh, t["text"])
+            if grund:
+                fehler.append(f"Abschnitt {i}: {grund}")
+                continue
+            stimme = regie.tags_pruefen(roh, t["text"], max_geraeusche=MAX_GERAEUSCHE_JE_ABSCHNITT)
+            if regie.ohne_tags(roh) != roh and stimme != roh:
+                hinweise.append(i)
+        roh_regie = re.sub(r"\s+", " ", str(e.get("regie") or "")).strip()
+        anweisung = regie.fuer_stimme(roh_regie, t["text"])
+        if roh_regie and anweisung != roh_regie and i not in hinweise:
+            hinweise.append(i)
+        neu.append((stimme, anweisung))
+    if fehler:
+        return {"ok": False, "fehler": fehler, "hinweise": []}
+    for t, (stimme, anweisung) in zip(turns, neu):
+        t["stimme"], t["regie"] = stimme, anweisung
+    return {"ok": True, "fehler": [], "hinweise": hinweise}
 
 
 def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschritt, abgebrochen) -> dict:
@@ -156,14 +195,18 @@ def plane_betonung(turns: list[dict], stil: str, settings: dict, say, fortschrit
         )
         for k in kosten:
             kosten[k] += nutz.get(k, 0) or 0
-        je_nr = {}
+        je_nr, ton_je_nr = {}, {}
         for e in daten.get("regie") or []:
             try:
                 je_nr[int(e.get("nr"))] = scriptgen._clean_line(e.get("anweisung", ""))
+                ton_je_nr[int(e.get("nr"))] = str(e.get("ton") or "").strip().strip("[]").lower()
             except (TypeError, ValueError, AttributeError):
                 continue
         for i, t in enumerate(stueck, 1):
-            t["regie"] = regie.kuerzen(regie.betonung_pruefen(je_nr.get(i, ""), t["text"]))
+            t["regie"] = regie.fuer_stimme(je_nr.get(i, ""), t["text"])
+            # Ton-Tag nur vorn und nur aus der Liste; Geräusche setzt das Vorlesen nie von selbst. Der Wortlaut bleibt (tags_pruefen prüft das).
+            ton = ton_je_nr.get(i, "")
+            t["stimme"] = regie.tags_pruefen(f"[{ton}]{t['text']}", t["text"], geraeusche=False) if ton in regie.TAGS_STEUERUNG else ""
         fortschritt(min(1.0, (start + len(stueck)) / len(turns)))
     fehlt = sum(1 for t in turns if not t.get("regie"))
     if fehlt:

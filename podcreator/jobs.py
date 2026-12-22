@@ -88,7 +88,7 @@ class Job:
             "log": self.log[-200:],
             "result": self.result,
             "error": self.error,
-            "params": {k: v for k, v in self.params.items() if k in ("topic", "format", "minutes", "episode_id", "host", "betonung", "kennung", "anzahl", "stimme")},
+            "params": {k: v for k, v in self.params.items() if k in ("topic", "format", "minutes", "episode_id", "host", "betonung", "nur_planen", "kennung", "anzahl", "stimme")},
         }
 
 
@@ -261,6 +261,13 @@ def _run_job(job: Job) -> None:
             library.store(ep)
             job.say("Betonung geplant." + (f" Kosten rund {res['cost_usd']:.2f} US-Dollar.".replace(".", ",", 1) if res["cost_usd"] else ""))
         job.set("betonung", 1.0)
+
+    if job.kind == "vorlesen" and p.get("nur_planen"):  # Feinschnitt: erst ansehen und anpassen, vertont wird danach
+        ep = library.load(ep_id)
+        ep["regie_sprache"] = "de"
+        library.store(ep)
+        job.say("Vorschlag steht. Tags und Regie lassen sich jetzt je Abschnitt ansehen und ändern; vertont wird erst danach.")
+        return
 
     if settings.get("tts_engine") == "mock":
         job.say("Hinweis: Die Stimmen sind SIMULIERT (Testtöne). Unter System auf Qwen3-TTS umstellen.")
