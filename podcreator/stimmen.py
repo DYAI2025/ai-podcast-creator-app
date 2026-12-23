@@ -118,6 +118,7 @@ def oeffentlich(s: dict) -> dict:
         "name": s["name"],
         "art": s["art"],
         "beschreibung": s.get("beschreibung", ""),
+        "geschlecht": s.get("geschlecht", "") if s.get("geschlecht") in ("f", "m") else "",
         "herkunft": s.get("herkunft", ""),
         "erstellt": s["erstellt"],
         "cloud": (s.get("cloud") or {}).get("status") == "OK",

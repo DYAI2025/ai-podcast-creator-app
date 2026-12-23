@@ -47,6 +47,7 @@ DEFAULTS: dict = {
     "tts_rtf_cloud": 0.4,
     "mp3_bitrate": "128k",
     "max_context_chars": 300000,
+    "charaktere_zuletzt": [],  # die zwei Figuren, die zuletzt ein Gespräch geführt haben (Kennungen aus der Charakter-Bibliothek)
     # Zuletzt gewählte Stimme, Tempo und Vortragsart fürs Vorlesen eines eigenen Textes
     "vorlesen": {"cloud_voice": "xunanchuan", "local_voice": "jonas", "cloud_rate": 1.0, "stil": ""},
     "hosts": {

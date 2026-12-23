@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, audio, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, regie, stimmen, tts, vorlesen
+from . import __version__, audio, charaktere, cloud_tts, config, ingest, jobs, keychain, library, llm, lokal, prompts, regie, stimmen, tts, vorlesen
 
 app = FastAPI(title="AI Podcast Creator", docs_url=None, redoc_url=None)
 _LOCAL = re.compile(r"^(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -84,7 +84,7 @@ def voices():
         "steuerung": list(regie.TAGS_STEUERUNG_ALLE), "geraeusch": list(regie.TAGS_GERAEUSCH_ALLE),
         "automatik": list(regie.TAGS_STEUERUNG + regie.TAGS_GERAEUSCH), "namen": regie.TAG_NAMEN,
     }
-    out["eigene"] = [{"key": e["schluessel"], "label": e["name"], "cloud": e["cloud"], "lokal": e["lokal"]} for e in stimmen.alle()]
+    out["eigene"] = [{"key": e["schluessel"], "label": e["name"], "cloud": e["cloud"], "lokal": e["lokal"], "geschlecht": e["geschlecht"]} for e in stimmen.alle()]
     return out
 
 
@@ -162,6 +162,8 @@ class GenerateIn(BaseModel):
     format: str
     minutes: int = 5
     llm_backend: str | None = None
+    charaktere: list[str] = []  # leer: Mara und Jonas wie bisher; sonst genau zwei Kennungen aus der Charakter-Bibliothek
+    ziel: str = ""  # nur mit Charakteren: worauf ihr Gespräch hinauslaufen soll
 
 
 def _busy_check():
@@ -178,8 +180,69 @@ def generate(body: GenerateIn):
         raise HTTPException(422, "Die Zieldauer muss zwischen 1 und 30 Minuten liegen.")
     if not body.context_ids and not body.topic.strip():
         raise HTTPException(422, "Wähle mindestens einen Kontext oder gib ein Thema ein.")
+    if len(body.ziel) > 600:
+        raise HTTPException(422, "Das Gesprächsziel ist zu lang: höchstens 600 Zeichen.")
+    if body.charaktere:
+        try:
+            charaktere.besetzen(body.charaktere, config.load_settings())
+        except charaktere.CharakterError as exc:
+            raise HTTPException(422, str(exc)) from None
     _busy_check()
+    if body.charaktere:
+        config.save_settings({"charaktere_zuletzt": list(body.charaktere)})
     return jobs.submit("generieren", body.model_dump()).view()
+
+
+# ---------- Charaktere ----------
+
+@app.get("/api/charaktere")
+def charaktere_liste():
+    return {"charaktere": [charaktere.sicht(f) for f in charaktere.alle()], **charaktere.tabellen()}
+
+
+@app.get("/api/charaktere/besetzung")
+def charaktere_besetzung(a: str = "", b: str = ""):
+    try:
+        return {"plaetze": charaktere.vorschau([a, b], config.load_settings())}
+    except charaktere.CharakterError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def _charakter_speichern(body: dict, kennung: str | None = None) -> dict:
+    try:
+        return charaktere.sicht(charaktere.speichern(body, kennung))
+    except charaktere.CharakterError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except KeyError:
+        raise HTTPException(404, "Diese Figur gibt es nicht.") from None
+
+
+@app.post("/api/charaktere")
+def charakter_neu(body: dict):
+    return _charakter_speichern(body)
+
+
+@app.put("/api/charaktere/{kennung}")
+def charakter_aendern(kennung: str, body: dict):
+    return _charakter_speichern(body, kennung)
+
+
+@app.post("/api/charaktere/{kennung}/kopie")
+def charakter_kopie(kennung: str):
+    try:
+        return charaktere.sicht(charaktere.kopie(kennung))
+    except KeyError:
+        raise HTTPException(404, "Diese Figur gibt es nicht.") from None
+
+
+@app.delete("/api/charaktere/{kennung}")
+def charakter_loeschen(kennung: str):
+    try:
+        return {"ok": True, "was": charaktere.loeschen(kennung)}
+    except charaktere.CharakterError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except KeyError:
+        raise HTTPException(404, "Diese Figur gibt es nicht.") from None
 
 
 class VorlesenIn(BaseModel):

@@ -104,6 +104,14 @@ def render(
         hosts["LESER"] = ep["vorleser"]
         # Sprechtempo der gewählten Vorlesestimme gilt, auch wenn ein Host dieselbe Stimme nutzt
         settings = {**settings, "hosts": hosts}
+    if not lesung and ep.get("besetzung"):
+        # Zwei Figuren aus der Charakter-Bibliothek: Jede bringt Namen, Klang und, wenn zugewiesen, ihre Stimme mit Tempo mit.
+        from . import charaktere
+
+        for platz, eintrag in ep["besetzung"].items():
+            if platz in hosts:
+                hosts[platz] = charaktere.host(eintrag, hosts[platz])
+        settings = {**settings, "hosts": hosts}
     language = settings.get("tts_language", "German")
     engine = settings.get("tts_engine", "mlx_custom")
     cloud = config.is_cloud(settings)

@@ -38,6 +38,19 @@ In **Generator**, choose **Eigenen Text vorlesen** (Read your own text). Paste a
 
 Deleting a voice removes it locally and at Alibaba (an account holds up to 1,000 custom voices).
 
+## Characters
+
+*Not in the v0.3.0 ZIP; available when running from source or in a self-built app.*
+
+**Charaktere** (key 7) is a library of single characters. Each one describes only itself: attitude, what drives it, how it handles facts, how it reacts when contradicted, how it talks. Seven sliders from 1 to 5 (rigor, directness, combativeness, conciliation, curiosity, humor, share of speech) are turned into fixed sentences, shown under each slider. Six starter characters are included; you can edit them, reset them, copy them or write your own.
+
+In **Generator**, choose **Zwei Charaktere aus der Bibliothek** and pick any two. What happens between them is planned while writing: where they clash, where they agree, what turns, what stays open. An optional one-line goal steers the conversation. The classic hosts Mara and Jonas remain available and behave as before.
+
+- A character can carry its own voice and speaking rate. Without one it speaks with the voice of its seat from the settings.
+- A character has no gender. Whether it refers to itself as female or male follows from the voice that speaks it.
+- A character decides which facts it picks up and how it weighs them, never what is true. The evidence check below applies unchanged.
+- Sample lines only show the tone. After writing, the app checks whether one of them ended up in the script almost word for word and has that turn rewritten.
+
 ## What the evidence check does
 
 The pipeline imports sources, builds a storyboard, looks for quoted passages in those sources, generates dialogue for two hosts, synthesizes the audio, and mixes it to MP3 with ffmpeg. It handles one generation job at a time. Scanned PDFs without a text layer are not supported.
