@@ -352,3 +352,26 @@ textarea.lesen-text { min-height: 300px; line-height: 1.55; }
 .fein__regie input[type="text"]:focus { border-color: var(--regie); box-shadow: 0 0 0 1px var(--regie), 0 0 14px rgba(134, 217, 180, .2); }
 .fein__regie ::placeholder { color: rgba(134, 217, 180, .45); }
 .fein__fehler { color: var(--glut); background: var(--rost); padding: 1px 5px; }
+
+/* ---------- Charaktere ---------- */
+.besetzung { list-style: none; margin: 0 0 14px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.besetzung li { border: 1px solid var(--linie); padding: 10px 12px; background: rgba(0, 0, 0, .2); }
+.besetzung li b { color: var(--glut); font-weight: 600; margin-right: 8px; }
+.besetzung li > span.klein { display: block; margin-top: 5px; }
+.besetzung__fehler { color: var(--glut); background: var(--rost); padding: 6px 10px; margin: 0 0 14px; }
+.begegnung { list-style: none; margin: 0 0 12px; padding: 0 0 0 12px; border-left: 3px solid var(--linie); }
+.begegnung li { padding: 3px 0; }
+.begegnung b { color: var(--glut); font-weight: 500; }
+/* Figuren haben mehr Text und mehr Knöpfe als eine Sendung: die Knöpfe stehen darunter statt daneben */
+.liste--figuren > li { grid-template-columns: minmax(0, 1fr); }
+.liste--figuren .liste__knoepfe { grid-row: auto; grid-column: 1; justify-content: flex-start; margin-top: 6px; }
+textarea.char__text { min-height: 0; }
+.char__regler { margin-bottom: 10px; }
+.char__regler legend { color: var(--glut); font-size: 15px; }
+.char__regler p { margin: 2px 0 0; color: var(--asche); }
+/* Der Klang einer Figur ist Regie wie im Feinschnitt: eigene Farbe, wird nicht gesprochen */
+.char__regie { margin: 0 0 14px; padding: 8px 10px 0; border-left: 3px solid var(--regie); background: rgba(134, 217, 180, .07); }
+.char__regie .feld > span { color: var(--regie); }
+.char__regie input[type="text"] { color: var(--regie); caret-color: var(--regie); border-color: rgba(134, 217, 180, .45); font-style: italic; }
+.char__regie ::placeholder { color: rgba(134, 217, 180, .45); }
+@media (max-width: 880px) { .besetzung { grid-template-columns: minmax(0, 1fr); } }

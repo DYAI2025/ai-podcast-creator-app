@@ -59,6 +59,7 @@ def create(script: dict, contexts: list[dict], topic: str, fmt: str, minutes: in
         "audio": None,
         "regie_sprache": script.get("regie_sprache", "en"),
         **{k: script[k] for k in ("kernfrage", "beschreibung", "positionen", "beats", "offene_punkte", "fakten", "turns", "pruefung", "llm")},
+        **{k: script[k] for k in ("besetzung", "begegnung", "gespraechsziel") if script.get(k)},  # nur bei Folgen mit Figuren aus der Charakter-Bibliothek
     }
     store(ep)
     write_script_md(ep)
@@ -112,6 +113,7 @@ def summary(ep: dict) -> dict:
         "hat_audio": bool(audio.get("datei")),
         "simuliert": bool(audio.get("simuliert")),
         "mit_kontext": p.get("mit_kontext", True),
+        "besetzung": [e.get("name", "") for e in (ep.get("besetzung") or {}).values()],  # leer: Mara und Jonas
         "fakten_belegt": p.get("fakten_belegt", 0),
         "fakten_gesamt": p.get("fakten_gesamt", 0),
     }
@@ -167,6 +169,9 @@ def write_script_md(ep: dict) -> None:
         (ep_dir(ep["id"]) / "skript.md").write_text(f"# {ep['titel']}\n\n" + "\n\n".join(absaetze) + "\n", "utf-8")
         return
     hosts = {"MARA": "Mara", "JONAS": "Jonas"}
+    besetzung = ep.get("besetzung") or {}
+    for platz, e in besetzung.items():
+        hosts[platz] = e.get("name") or hosts.get(platz, platz)
     p = ep.get("pruefung") or {}
     lines = [f"# {ep['titel']}", "", f"Format: {ep.get('format_label', ep['format'])}  ", f"Erstellt: {ep['erstellt']}  "]
     if ep.get("kernfrage"):
@@ -175,6 +180,14 @@ def write_script_md(ep: dict) -> None:
         lines.append(f"Belegprüfung: {p.get('fakten_belegt', 0)} von {p.get('fakten_gesamt', 0)} Fakten wörtlich im Kontext gefunden, {p.get('fakten_gestrichen', 0)} gestrichen  ")
     else:
         lines.append("Ohne Quellenmaterial entstanden: Aussagen stammen aus dem Modellwissen und sind nicht belegt  ")
+    if besetzung:
+        lines.append("Besetzung: " + " und ".join(f"{e.get('name', '')} („{e.get('titel', '')}“)" for e in besetzung.values()) + "  ")
+    if ep.get("gespraechsziel"):
+        lines.append(f"Gesprächsziel: {ep['gespraechsziel']}  ")
+    b = ep.get("begegnung") or {}
+    if any(b.values()):
+        namen = {"reibung": "Reibung", "einig": "Einig", "wendung": "Wendung", "offen": "Bleibt offen"}
+        lines += ["", "## Begegnung", ""] + [f"- **{namen[k]}:** {b[k]}" for k in namen if b.get(k)]
     lines += ["", "## Storyboard", ""]
     for b in ep.get("beats", []):
         lines.append(f"{b.get('nr', '?')}. **{b.get('titel', '')}** (Spannung {b.get('spannung', '?')}/5, {b.get('funktion', '')}): {b.get('ziel', '')}")

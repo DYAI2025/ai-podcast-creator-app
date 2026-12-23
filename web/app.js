@@ -10,7 +10,8 @@ const S = {
   view: 'kontext',
   contexts: [], selected: new Set(),
   formats: [], status: null, settings: null, podcasts: [],
-  gen: { topic: '', format: 'ausfuehrlich', minutes: 5, art: 'gespraech' },
+  gen: { topic: '', format: 'ausfuehrlich', minutes: 5, art: 'gespraech', wer: 'hosts', figuren: [], ziel: '' },
+  chars: { daten: null, edit: null, besetzung: null }, // Charakter-Bibliothek, offener Bogen, Vorschau der Besetzung
   lesen: null, // Titel, Text und Stimmwahl fürs Vorlesen; die Stimmwahl startet mit der zuletzt benutzten
   job: null, jobTimer: null, resultId: null,
   ep: null, tab: 'skript', mehr: false,
@@ -94,6 +95,8 @@ function zeige(view) {
   $('#view').scrollTop = 0;
   if (view === 'system' || view === 'generator') ladeStatus();
   if (view === 'stimmen') ladeWerk();
+  if (view === 'generator') ladeBesetzung();
+  if (view === 'charaktere') ladeCharaktere().then(() => { if (S.view === 'charaktere' && !S.chars.edit) zeichne(); }).catch(fehler);
 }
 
 function zeichneLampen() {
@@ -200,7 +203,7 @@ function stimmenWahl() {
 
 function artWahl() {
   return `<fieldset><legend>Was soll entstehen?</legend><div class="dauer">
-      <label><input type="radio" class="kreuz" name="gen-art" value="gespraech" ${S.gen.art === 'gespraech' ? 'checked' : ''}><span>Gespräch von Mara und Jonas</span></label>
+      <label><input type="radio" class="kreuz" name="gen-art" value="gespraech" ${S.gen.art === 'gespraech' ? 'checked' : ''}><span>Gespräch zu zweit</span></label>
       <label><input type="radio" class="kreuz" name="gen-art" value="vorlesen" ${S.gen.art === 'vorlesen' ? 'checked' : ''}><span>Eigenen Text vorlesen</span></label>
     </div></fieldset>`;
 }
@@ -214,6 +217,7 @@ function vGenerator() {
       <p>${gewaehlt.length ? `Aus: ${gewaehlt.map((c) => esc(c.title)).join(', ')}` : 'Kein Kontext gewählt. Die Sendung entsteht dann aus dem Wissen des Modells und gilt als unbelegt.'}
         <button class="knopf knopf--klein knopf--still" data-view="kontext" style="margin-left:8px">ändern</button></p></div>
     ${artWahl()}
+    ${werWahl()}
     <label class="feld"><span>Thema und Fokus ${gewaehlt.length ? '(freiwillig)' : ''}</span>
       <input type="text" id="gen-topic" value="${esc(S.gen.topic)}" placeholder="Worum soll es gehen?"></label>
     <fieldset><legend>Format</legend><div class="wahl">
@@ -223,7 +227,7 @@ function vGenerator() {
       ${[2, 5, 10, 15, 20].map((m) => `<label><input type="radio" class="kreuz" name="minutes" value="${m}" ${S.gen.minutes === m ? 'checked' : ''}><span>${m} Minuten</span></label>`).join('')}
     </div></fieldset>
     <fieldset><legend>Stimmen</legend><div class="dauer" id="stimmen-wahl">${stimmenWahl()}</div></fieldset>
-    <div class="reihe"><button class="knopf knopf--haupt" data-act="generieren" ${laeuft ? 'disabled' : ''}>Podcast generieren</button>
+    <div class="reihe"><button class="knopf knopf--haupt" data-act="generieren" ${laeuft || (S.gen.wer === 'figuren' && S.chars.besetzung && S.chars.besetzung.fehler) ? 'disabled' : ''}>Podcast generieren</button>
       ${laeuft ? '<span class="leise">Es läuft schon ein Auftrag.</span>' : ''}</div>
     <div id="lauf">${vLauf()}</div>`;
 }
@@ -233,6 +237,170 @@ function eigeneOptionen(wo, gewaehlt) {
   const liste = ((S.voices && S.voices.eigene) || []).filter((e) => e[wo]);
   if (!liste.length) return '';
   return `<optgroup label="Eigene Stimmen">${liste.map((e) => `<option value="${e.key}" ${gewaehlt === e.key ? 'selected' : ''}>${esc(e.label)}</option>`).join('')}</optgroup>`;
+}
+
+// ---------- Charaktere: Bibliothek einzelner Figuren, zwei davon führen das Gespräch ----------
+const HERKUNFT = { start: 'STARTFIGUR', angepasst: 'ANGEPASST', eigen: 'EIGENE FIGUR' };
+const figuren = () => (S.chars.daten && S.chars.daten.charaktere) || [];
+const figur = (id) => figuren().find((f) => f.id === id);
+// Wer in einer Sendung spricht: die Rufnamen der Figuren, sonst Mara und Jonas
+const sprecherName = (ep, key) => (ep && ep.besetzung && ep.besetzung[key] && ep.besetzung[key].name) || HOSTS[key];
+
+async function ladeCharaktere() {
+  S.chars.daten = await api('/api/charaktere');
+  const ids = figuren().map((f) => f.id);
+  if (S.gen.figuren.length !== 2 || S.gen.figuren[0] === S.gen.figuren[1] || !S.gen.figuren.every((id) => ids.includes(id))) { S.gen.figuren = ids.slice(0, 2); S.chars.besetzung = null; }
+  if (ids.length < 2) S.gen.wer = 'hosts';
+}
+
+async function ladeBesetzung() {
+  if (S.gen.wer !== 'figuren' || S.gen.art !== 'gespraech') return;
+  const [a, b] = S.gen.figuren;
+  let antwort;
+  try { antwort = await api(`/api/charaktere/besetzung?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`); }
+  catch (e) { antwort = { fehler: e.message }; }
+  if (S.gen.figuren[0] !== a || S.gen.figuren[1] !== b) return; // inzwischen andere Figuren gewählt: Diese Antwort ist überholt
+  S.chars.besetzung = antwort;
+  const el = $('#besetzung');
+  if (el) el.innerHTML = vBesetzung();
+  const knopf = $('[data-act="generieren"]');
+  if (knopf && !(S.job && ['wartet', 'laeuft'].includes(S.job.status))) knopf.disabled = !!S.chars.besetzung.fehler;
+}
+
+function vBesetzung() {
+  const b = S.chars.besetzung;
+  if (!b) return '<p class="klein leise">Die Besetzung wird geprüft …</p>';
+  if (b.fehler) return `<p class="besetzung__fehler">${esc(b.fehler)}</p>`;
+  return `<ul class="besetzung">${b.plaetze.map((p, i) => {
+    const f = figur(p.charakter) || {};
+    const woher = p.eigene_stimme ? '' : ` (${p.stimme_fehlt ? 'die Stimme der Figur ist gerade nicht bereit' : 'die Figur hat keine eigene Stimme'}, es spricht die ${i ? 'zweite' : 'erste'} Stimme aus den Einstellungen)`;
+    return `<li><b>${esc(p.name)}</b><span class="marke">${esc(p.titel)}</span>
+      <span class="klein leise">${esc(f.wesen || '')}</span>
+      <span class="klein">Stimme: ${esc(p.stimme_name)}${woher}. Grammatik: ${esc(p.grammatik)}.</span></li>`;
+  }).join('')}</ul>`;
+}
+
+function werWahl() {
+  const liste = figuren();
+  const mit = S.gen.wer === 'figuren';
+  const wahl = (i) => `<label class="feld"><span>${i ? 'Zweite Figur' : 'Erste Figur'}</span><select data-gen-figur="${i}">${liste.map((f) => `<option value="${f.id}" ${S.gen.figuren[i] === f.id ? 'selected' : ''} ${S.gen.figuren[1 - i] === f.id ? 'disabled' : ''}>${esc(f.titel)} (${esc(f.rufname)})</option>`).join('')}</select></label>`;
+  return `<fieldset><legend>Wer spricht?</legend><div class="dauer">
+      <label><input type="radio" class="kreuz" name="gen-wer" value="hosts" ${mit ? '' : 'checked'}><span>Mara und Jonas</span></label>
+      <label><input type="radio" class="kreuz" name="gen-wer" value="figuren" ${mit ? 'checked' : ''} ${liste.length < 2 ? 'disabled' : ''}><span>Zwei Charaktere aus der Bibliothek</span></label>
+    </div>
+    ${mit ? `<div class="zweispaltig">${wahl(0)}${wahl(1)}</div>
+      <div id="besetzung">${vBesetzung()}</div>
+      <label class="feld"><span>Gesprächsziel (freiwillig)</span><input type="text" id="gen-ziel" maxlength="600" value="${esc(S.gen.ziel)}" placeholder="Worauf soll das Gespräch hinauslaufen? Etwa: Am Ende bleiben die beiden uneins."></label>
+      <p class="klein leise">Wie die beiden miteinander umgehen, kommt aus den Figuren. Das Format legt nur noch fest, wie die Sendung aufgebaut ist.
+        <button class="knopf knopf--klein knopf--still" data-view="charaktere" style="margin-left:8px">Charaktere ansehen</button></p>` : ''}
+  </fieldset>`;
+}
+
+const charLeer = () => ({ titel: '', rufname: '', cloud_voice: '', cloud_rate: 1, wesen: '', antrieb: '', ziel: 'verstehen', vermeidet: '', innere_spannung: '', blick: '',
+  regler: Object.fromEntries(Object.keys(S.chars.daten.regler).map((k) => [k, 3])), humor_art: 'trocken', antwort: 'nachdenklich',
+  fakten: Object.fromEntries(Object.keys(S.chars.daten.fakten).map((k) => [k, ''])), wenn_dann: Object.fromEntries(Object.keys(S.chars.daten.wenn_dann).map((k) => [k, ''])),
+  satzbau: '', wortwahl: '', tonproben: '', sagt_nie: '', klang: '' });
+const charWert = (f, pfad) => pfad.split('.').reduce((o, k) => (o == null ? '' : o[k]), f);
+function charSetze(f, pfad, wert) { const teile = pfad.split('.'); const letztes = teile.pop(); teile.reduce((o, k) => o[k], f)[letztes] = wert; }
+const charStufe = (k, f) => String(S.chars.daten.regler[k].stufen[f.regler[k]] || '').replace('{art}', f.humor_art || 'trocken');
+function charStimme(key) {
+  const vo = S.voices || {};
+  if (!key) return { name: 'keine eigene Stimme', g: null };
+  const fest = [['f', vo.f || []], ['m', vo.m || []]].map(([g, l]) => { const t = l.find(([v]) => v === key); return t && { name: t[1], g }; }).find(Boolean);
+  if (fest) return fest;
+  const e = (vo.eigene || []).find((x) => x.key === key);
+  return e ? { name: e.label, g: e.geschlecht || '' } : { name: key, g: '', fehlt: true };
+}
+function charGrammatik(key) {
+  const s = charStimme(key);
+  if (s.g === null) return 'Ohne eigene Stimme spricht die Figur mit der Stimme ihres Platzes aus den Einstellungen. Ob sie weiblich oder männlich von sich spricht, richtet sich dann nach dieser Stimme.';
+  if (s.fehlt) return 'Diese Stimme gibt es nicht mehr oder sie ist noch nicht bereit. Bis dahin spricht die Stimme des Platzes aus den Einstellungen.';
+  return `Grammatik aus dieser Stimme: ${S.chars.daten.grammatik[s.g]}.${s.g === '' ? ' Die Figur spricht dann neutral von sich. Das Geschlecht einer eigenen Stimme legst du in der Stimmen-Werkstatt fest.' : ''}${((S.voices || {}).ohne_regie || []).includes(key) ? ' Diese Stimme nimmt keine Sprechanweisung an, der Klang unten wirkt bei ihr nicht.' : ''}`;
+}
+
+function vCharEditor() {
+  const e = S.chars.edit, f = e.f, d = S.chars.daten, vo = S.voices || {};
+  const eing = (pfad, titel, hilfe, max) => `<label class="feld"><span>${titel}</span><input type="text" data-char="${pfad}" maxlength="${max}" value="${esc(charWert(f, pfad))}" placeholder="${esc(hilfe)}"></label>`;
+  const text = (pfad, titel, hilfe, max = 400, zeilen = 2) => `<label class="feld"><span>${titel}</span><textarea class="char__text" rows="${zeilen}" data-char="${pfad}" maxlength="${max}" placeholder="${esc(hilfe)}">${esc(charWert(f, pfad))}</textarea></label>`;
+  const opt = (liste) => liste.map(([v, t]) => `<option value="${v}" ${f.cloud_voice === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const eigene = (vo.eigene || []).filter((x) => x.cloud || x.lokal);
+  const fremd = f.cloud_voice && charStimme(f.cloud_voice).fehlt;
+  return `
+    <div class="kopf"><h2>${e.id ? esc(f.titel || 'Figur bearbeiten') : 'Neue Figur'}</h2>
+      <p>Die Figur beschreibt nur sich selbst. Mit wem sie spricht, entscheidest du später im Generator.</p></div>
+    <h3>Name und Stimme</h3>
+    <div class="zweispaltig">
+      ${eing('titel', 'Titel', 'Zwei, drei Wörter, die die Figur beschreiben, etwa: Klar und verbunden', 60)}
+      ${eing('rufname', 'Rufname', 'So spricht die andere Figur sie an, etwa: Alex', 24)}
+    </div>
+    <div class="zweispaltig">
+      <label class="feld"><span>Stimme</span><select data-char="cloud_voice">
+        <option value="" ${f.cloud_voice ? '' : 'selected'}>Keine eigene: Stimme des Platzes aus den Einstellungen</option>
+        <optgroup label="Frauenstimmen">${opt(vo.f || [])}</optgroup><optgroup label="Männerstimmen">${opt(vo.m || [])}</optgroup>
+        ${eigene.length ? `<optgroup label="Eigene Stimmen">${eigene.map((x) => `<option value="${x.key}" ${f.cloud_voice === x.key ? 'selected' : ''}>${esc(x.label)}${x.cloud ? '' : ' (nur lokal)'}</option>`).join('')}</optgroup>` : ''}
+        ${fremd ? `<option value="${esc(f.cloud_voice)}" selected>${esc(f.cloud_voice)} (nicht bereit)</option>` : ''}
+      </select></label>
+      <label class="feld"><span>Sprechtempo</span><select data-char="cloud_rate">${TEMPI.map(([v, l]) => `<option value="${v}" ${+f.cloud_rate === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    </div>
+    <p class="klein leise" id="char-grammatik">${esc(charGrammatik(f.cloud_voice))}</p>
+    <div class="char__regie"><label class="feld"><span><span class="fein__schild">Regie</span>Klang der Stimme · wird nicht gesprochen</span>
+      <input type="text" data-char="klang" maxlength="160" value="${esc(f.klang)}" placeholder="Wie die Stimme bei jeder Zeile klingen soll, etwa: Ruhig und zugewandt, mit Nachdruck auf dem Punkt."></label></div>
+
+    <h3>Haltung</h3>
+    ${text('wesen', 'Wesen', 'Ein Satz: Wer ist diese Figur im Gespräch?')}
+    ${text('antrieb', 'Antrieb', 'Was will sie erreichen, und was nimmt sie dafür in Kauf?')}
+    <label class="feld"><span>Ziel im Gespräch</span><select data-char="ziel">${Object.entries(d.ziele).map(([k, t]) => `<option value="${k}" ${f.ziel === k ? 'selected' : ''}>${esc(k)}: ${esc(t)}</option>`).join('')}</select></label>
+    ${text('vermeidet', 'Meidet', 'Was sie nie tut oder nicht aushält')}
+    ${text('innere_spannung', 'Innere Spannung', 'Zwei Seiten, die in ihr gegeneinander ziehen')}
+    ${text('blick', 'Blick', 'Wonach sie bei jedem Thema zuerst sucht')}
+
+    <h3>Verhalten im Gespräch</h3>
+    <p class="klein leise">Jede Stufe wird zu einem festen Satz im Schreibauftrag. Er steht jeweils darunter.</p>
+    ${Object.entries(d.regler).map(([k, r]) => `<fieldset class="char__regler"><legend>${esc(r.name)}</legend><div class="dauer">
+        ${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" class="kreuz" name="char-regler-${k}" value="${n}" ${+f.regler[k] === n ? 'checked' : ''}><span>${n}</span></label>`).join('')}
+      </div><p class="klein" id="char-stufe-${k}">${esc(charStufe(k, f))}</p></fieldset>`).join('')}
+    <div class="zweispaltig">
+      ${eing('humor_art', 'Art des Humors', 'etwa: trocken, ironisch, warm', 40)}
+      <label class="feld"><span>Antwortet</span><select data-char="antwort">${Object.entries(d.antworten).map(([k, t]) => `<option value="${k}" ${f.antwort === k ? 'selected' : ''}>${esc(k)}: ${esc(t)}</option>`).join('')}</select></label>
+    </div>
+
+    <h3>Umgang mit Fakten</h3>
+    <p class="klein leise">Der Charakter bestimmt, welche Fakten eine Figur aufgreift und wie sie sie gewichtet. Was stimmt, ändert er nie.</p>
+    ${Object.entries(d.fakten).map(([k, t]) => text(`fakten.${k}`, t, '', 300)).join('')}
+
+    <h3>Wenn, dann</h3>
+    ${Object.entries(d.wenn_dann).map(([k, t]) => text(`wenn_dann.${k}`, t, 'führt den Satz zu Ende, etwa: fragt nach, bevor sie widerspricht.', 300)).join('')}
+
+    <h3>Sprechweise</h3>
+    ${text('satzbau', 'Satzbau', 'Wie ihre Sätze gebaut sind')}
+    ${text('wortwahl', 'Wortwahl', 'Welche Wörter und Bilder sie benutzt')}
+    ${text('tonproben', 'Tonproben, eine je Zeile, höchstens sechs', 'Sätze, die nach ihr klingen. Sie zeigen nur den Ton und kommen nie wörtlich ins Gespräch.', 1000, 4)}
+    ${text('sagt_nie', 'Sagt nie, eins je Zeile, höchstens sechs', '', 1000, 3)}
+    <div class="reihe" style="margin-top:8px"><button class="knopf knopf--haupt" data-act="char-speichern">Speichern</button><button class="knopf knopf--still" data-act="char-zu">Abbrechen</button></div>`;
+}
+
+function vCharaktere() {
+  if (!S.chars.daten) return '<div class="kopf"><h2>Charaktere</h2><p>Wird geladen …</p></div>';
+  if (S.chars.edit) return vCharEditor();
+  const zeile = (f) => {
+    const s = charStimme(f.cloud_voice);
+    const stimme = !f.cloud_voice ? 'Stimme des Platzes aus den Einstellungen' : f.stimme_bereit ? `${esc(s.name)}, Grammatik ${esc(S.chars.daten.grammatik[f.geschlecht])}` : `${esc(s.name)} (nicht bereit, es spricht die Stimme des Platzes)`;
+    return `<li>
+      <span class="liste__titel" data-act="char-bearbeiten" data-id="${f.id}">${esc(f.titel)}</span>
+      <div class="liste__daten"><span class="marke">${HERKUNFT[f.herkunft] || ''}</span>Rufname ${esc(f.rufname)}. Stimme: ${stimme}.<br>${esc(f.wesen)}</div>
+      <div class="liste__knoepfe">
+        <button class="knopf knopf--klein" data-act="char-bearbeiten" data-id="${f.id}">Bearbeiten</button>
+        <button class="knopf knopf--klein knopf--still" data-act="char-ansehen" data-id="${f.id}">Im Auftrag ansehen</button>
+        <button class="knopf knopf--klein knopf--still" data-act="char-kopie" data-id="${f.id}">Kopie</button>
+        ${f.herkunft === 'start' ? '' : `<button class="knopf knopf--klein knopf--still" data-act="char-loeschen" data-id="${f.id}">${f.herkunft === 'angepasst' ? 'Zurücksetzen' : 'Löschen'}</button>`}
+      </div></li>`;
+  };
+  return `
+    <div class="kopf"><h2>Charaktere</h2>
+      <p>Jede Figur beschreibt nur sich selbst: ihre Haltung, wie sie mit Fakten umgeht, wie sie redet. Im Generator wählst du zwei aus. Was zwischen ihnen passiert, entsteht beim Schreiben.</p></div>
+    <div class="reihe" style="margin-bottom:14px"><button class="knopf" data-act="char-neu">Neue Figur</button>
+      <span class="leise klein">Die Stimme weist du der Figur zu. Aus der Stimme folgt, ob sie weiblich oder männlich von sich spricht.</span></div>
+    <ul class="liste liste--figuren">${figuren().map(zeile).join('')}</ul>`;
 }
 
 // ---------- Ansicht: Stimmen-Werkstatt ----------
@@ -633,7 +801,7 @@ function vArchiv() {
       <span class="liste__titel" data-act="laden" data-id="${p.id}">${esc(p.titel)}</span>
       <div class="liste__daten">
         ${p.status === 'entwurf' ? '<span class="marke marke--voll">ENTWURF</span>' : ''}${p.simuliert ? '<span class="marke">SIMULIERT</span>' : ''}
-        ${p.hat_audio ? `Dauer ${dauer(p.dauer_s)}` : 'noch ohne Audio'}, ${esc(p.format_label)}, ${wann(p.erstellt)}${p.thema ? `<br>Thema: ${esc(p.thema)}` : ''}
+        ${p.hat_audio ? `Dauer ${dauer(p.dauer_s)}` : 'noch ohne Audio'}, ${esc(p.format_label)}${(p.besetzung || []).length ? `, mit ${p.besetzung.map(esc).join(' und ')}` : ''}, ${wann(p.erstellt)}${p.thema ? `<br>Thema: ${esc(p.thema)}` : ''}
       </div>
       <div class="liste__knoepfe">
         <button class="knopf knopf--klein" data-act="laden" data-id="${p.id}">Laden</button>
@@ -676,7 +844,7 @@ function vPlayer() {
   return `
     <div class="kopf"><h2>${esc(ep.titel)}</h2>
       <p>${ep.status === 'entwurf' ? '<span class="marke marke--voll">ENTWURF</span>' : ''}${ep.audio && ep.audio.simuliert ? '<span class="marke marke--voll">SIMULIERTE STIMMEN</span>' : ''}${esc(ep.beschreibung || ep.kernfrage || '')}</p>
-      <p class="klein">${esc(ep.format_label)}, erstellt ${wann(ep.erstellt)}${!lesung && p.mit_kontext === false ? ', ohne Quellenmaterial' : ''}</p></div>
+      <p class="klein">${esc(ep.format_label)}${ep.besetzung ? `, mit ${Object.values(ep.besetzung).map((b) => esc(b.name)).join(' und ')}` : ''}, erstellt ${wann(ep.erstellt)}${!lesung && p.mit_kontext === false ? ', ohne Quellenmaterial' : ''}</p></div>
     ${hat ? '' : `<div class="lauf"><p>Zu dieser Sendung gibt es noch keine Audiodatei.</p><button class="knopf" data-act="vertonen" data-id="${ep.id}">Jetzt vertonen</button></div>`}
     <div class="deck">
       <div><div class="zaehler" id="zaehler" role="timer" aria-label="Restzeit">${zaehlerHTML(epDauer())}</div>
@@ -703,7 +871,10 @@ function vReiter() {
   const ep = S.ep;
   if (S.tab === 'storyboard') {
     const pos = ep.positionen ? `<p><b>Rollen in dieser Folge.</b> Mara: ${esc(ep.positionen.MARA)} Jonas: ${esc(ep.positionen.JONAS)}</p>` : '';
-    return `${ep.kernfrage ? `<p style="margin-top:12px"><b>Kernfrage:</b> ${esc(ep.kernfrage)}</p>` : ''}${pos}<ol class="beats">${(ep.beats || []).map((b) => {
+    const bg = ep.begegnung || {};
+    const begegnung = ep.besetzung ? `<p><b>Es sprechen:</b> ${Object.values(ep.besetzung).map((b) => `${esc(b.name)} („${esc(b.titel)}“)`).join(' und ')}.${ep.gespraechsziel ? ` <b>Gesprächsziel:</b> ${esc(ep.gespraechsziel)}` : ''}</p>
+      ${Object.values(bg).some(Boolean) ? `<ul class="begegnung">${[['reibung', 'Reibung'], ['einig', 'Einig'], ['wendung', 'Wendung'], ['offen', 'Bleibt offen']].filter(([k]) => bg[k]).map(([k, t]) => `<li><b>${t}:</b> ${esc(bg[k])}</li>`).join('')}</ul>` : ''}` : '';
+    return `${ep.kernfrage ? `<p style="margin-top:12px"><b>Kernfrage:</b> ${esc(ep.kernfrage)}</p>` : ''}${pos}${begegnung}<ol class="beats">${(ep.beats || []).map((b) => {
       const n = Math.max(1, Math.min(5, +b.spannung || 1));
       return `<li><span class="pegel" title="Spannung ${n} von 5">${'█'.repeat(n)}<i>${'█'.repeat(5 - n)}</i></span><span><b>${esc(b.titel)}</b><br><span class="leise">${esc(b.ziel || '')}${b.kniff ? ` Kniff: ${esc(b.kniff)}` : ''}</span></span></li>`;
     }).join('')}</ol>`;
@@ -725,10 +896,10 @@ function vReiter() {
     const l = ep.llm || {};
     return `<ul class="fakten">${(ep.kontext || []).map((c, i) => `<li><span class="marke">K${i + 1} ${ARTEN[c.kind] || esc(c.kind)}</span>${esc(c.title)}<q>${esc(c.origin || '')}</q></li>`).join('') || '<li>Kein Kontext.</li>'}</ul>
       <p class="leise klein" style="margin-top:14px">Skript: ${esc(l.model || '')} (${esc(l.name || (l.backend === 'cli' ? 'Claude-Abo' : 'Claude'))})${l.cost_usd ? `, rund ${String(l.cost_usd.toFixed(2)).replace('.', ',')} US-Dollar` : ''}.
-      ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : ep.audio.ort === 'cloud' ? 'Qwen-Cloud' : 'Qwen3-TTS lokal'}, Mara ${esc((ep.audio.sprecher || {}).MARA)}, Jonas ${esc((ep.audio.sprecher || {}).JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
+      ${ep.audio ? `Stimmen: ${ep.audio.simuliert ? 'Testtöne (simuliert)' : ep.audio.ort === 'cloud' ? 'Qwen-Cloud' : 'Qwen3-TTS lokal'}, ${esc(sprecherName(ep, 'MARA'))} ${esc((ep.audio.sprecher || {}).MARA)}, ${esc(sprecherName(ep, 'JONAS'))} ${esc((ep.audio.sprecher || {}).JONAS)}, Rechenzeit ${dauer(ep.audio.rechenzeit_s)}.` : ''}<br>Ordner: ${esc(ep.ordner || '')}</p>`;
   }
   if (ep.art === 'vorlesen') return `<ol class="skript skript--text" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}" class="${t.abschnitt === 'ueberschrift' ? 'ist-titel' : ''}"><span>${esc(t.text)}</span></li>`).join('')}</ol>`;
-  return `<ol class="skript" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}"><b>${HOSTS[t.sprecher]}</b><span>${esc(t.text)}${(t.fakten || []).map((f) => `<sup>${esc(f)}</sup>`).join('')}</span></li>`).join('')}</ol>`;
+  return `<ol class="skript" id="skript">${(ep.turns || []).map((t, i) => `<li data-act="zeile" data-i="${i}"><b>${esc(sprecherName(ep, t.sprecher))}</b><span>${esc(t.text)}${(t.fakten || []).map((f) => `<sup>${esc(f)}</sup>`).join('')}</span></li>`).join('')}</ol>`;
 }
 
 let letzteZeile = -2;
@@ -759,7 +930,7 @@ function takt() {
     else {
       const n = turns[i + 1];
       const lesung = S.ep.art === 'vorlesen';
-      lb.innerHTML = `${lesung ? '' : `<b>${HOSTS[turns[i].sprecher]}:</b> `}${esc(turns[i].text)}${n ? `<span class="leise klein">${lesung ? 'Danach' : `Gleich ${HOSTS[n.sprecher]}`}: ${esc(n.text.slice(0, 90))}${n.text.length > 90 ? ' …' : ''}</span>` : ''}`;
+      lb.innerHTML = `${lesung ? '' : `<b>${esc(sprecherName(S.ep, turns[i].sprecher))}:</b> `}${esc(turns[i].text)}${n ? `<span class="leise klein">${lesung ? 'Danach' : `Gleich ${esc(sprecherName(S.ep, n.sprecher))}`}: ${esc(n.text.slice(0, 90))}${n.text.length > 90 ? ' …' : ''}</span>` : ''}`;
     }
     $$('#skript li').forEach((li, k) => li.classList.toggle('ist-jetzt', k === i));
   }
@@ -892,7 +1063,7 @@ async function stelleEin(aenderung, text) {
 
 // ---------- Zeichnen und Ereignisse ----------
 function zeichne() {
-  const v = { kontext: vKontext, generator: vGenerator, archiv: vArchiv, player: vPlayer, system: vSystem, stimmen: vStimmen }[S.view];
+  const v = { kontext: vKontext, generator: vGenerator, archiv: vArchiv, player: vPlayer, system: vSystem, stimmen: vStimmen, charaktere: vCharaktere }[S.view];
   $('#view').innerHTML = v();
   if (S.view === 'player') { letzteZeile = -2; takt(); }
   if (S.view === 'generator') { const p = $('#protokoll'); if (p) p.scrollTop = p.scrollHeight; }
@@ -912,7 +1083,9 @@ const AKTION = {
   generieren: async () => {
     try {
       S.resultId = null;
-      const job = await api('/api/generate', { json: { context_ids: [...S.selected], topic: S.gen.topic, format: S.gen.format, minutes: S.gen.minutes } });
+      const mit = S.gen.wer === 'figuren';
+      const job = await api('/api/generate', { json: { context_ids: [...S.selected], topic: S.gen.topic, format: S.gen.format, minutes: S.gen.minutes, charaktere: mit ? S.gen.figuren : [], ziel: mit ? S.gen.ziel : '' } });
+      if (mit && S.settings) S.settings.charaktere_zuletzt = [...S.gen.figuren];
       beobachte(job);
       zeichne();
       $('#lauf').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1081,6 +1254,30 @@ const AKTION = {
   'lokal-abbrechen': async () => {
     try { await api(`/api/jobs/${S.job.id}/cancel`, { method: 'POST' }); } catch (e) { fehler(e); }
   },
+  'char-neu': () => { S.chars.edit = { id: null, f: charLeer() }; zeichne(); $('#view').scrollTop = 0; },
+  'char-bearbeiten': (id) => {
+    const f = JSON.parse(JSON.stringify(figur(id)));
+    f.tonproben = (f.tonproben || []).join('\n'); f.sagt_nie = (f.sagt_nie || []).join('\n');
+    S.chars.edit = { id, f }; zeichne(); $('#view').scrollTop = 0;
+  },
+  'char-zu': () => { S.chars.edit = null; zeichne(); },
+  'char-ansehen': (id) => { const f = figur(id); frage(`${f.titel}: so steht die Figur im Schreibauftrag`, f.baustein, [{ label: 'Schließen', wert: 1, haupt: true }]); $('#dialog .dialog__kasten').scrollTop = 0; },
+  'char-kopie': async (id) => {
+    try { const k = await api(`/api/charaktere/${id}/kopie`, { method: 'POST' }); await ladeCharaktere(); AKTION['char-bearbeiten'](k.id); sag('Kopie angelegt. Gib ihr einen eigenen Rufnamen.'); } catch (e) { fehler(e); }
+  },
+  'char-loeschen': async (id) => {
+    const f = figur(id), start = f.herkunft === 'angepasst';
+    if (!(await frage(start ? 'Auf die Startfassung zurücksetzen?' : 'Figur löschen?', start ? `Deine Änderungen an „${f.titel}“ gehen verloren. Die Startfigur bleibt.` : `„${f.titel}“ wird aus der Bibliothek entfernt. Fertige Sendungen behalten, was sie sich von der Figur gemerkt haben.`, [{ label: 'Behalten', wert: false }, { label: start ? 'Zurücksetzen' : 'Löschen', wert: true, haupt: true }]))) return;
+    try { await api(`/api/charaktere/${id}`, { method: 'DELETE' }); await ladeCharaktere(); zeichne(); } catch (e) { fehler(e); }
+  },
+  'char-speichern': async () => {
+    const e = S.chars.edit;
+    try {
+      await api(e.id ? `/api/charaktere/${e.id}` : '/api/charaktere', { method: e.id ? 'PUT' : 'POST', json: e.f });
+      S.chars.edit = null; S.chars.besetzung = null;
+      await ladeCharaktere(); zeichne(); $('#view').scrollTop = 0; sag('Figur gespeichert.');
+    } catch (err) { fehler(err); }
+  },
   'probe-hoeren': (key) => { const a = $('#probe'); a.src = `/api/voices/sample/${S.probe[key]}`; a.play().catch(() => {}); },
 };
 
@@ -1097,11 +1294,14 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.wahl) { if (t.checked) S.selected.add(t.dataset.wahl); else S.selected.delete(t.dataset.wahl); zeichne(); }
   else if (t.name === 'format') S.gen.format = t.value;
-  else if (t.name === 'gen-art') { S.gen.art = t.value; zeichne(); }
+  else if (t.name === 'gen-art') { S.gen.art = t.value; zeichne(); ladeBesetzung(); }
+  else if (t.name === 'gen-wer') { S.gen.wer = t.value; zeichne(); ladeBesetzung(); }
+  else if (t.dataset.genFigur !== undefined) { S.gen.figuren[+t.dataset.genFigur] = t.value; S.chars.besetzung = null; zeichne(); ladeBesetzung(); }
+  else if (t.name && t.name.startsWith('char-regler-') && S.chars.edit) { const k = t.name.slice(12); S.chars.edit.f.regler[k] = +t.value; $(`#char-stufe-${k}`).textContent = charStufe(k, S.chars.edit.f); }
   else if (t.dataset.lesenHaken) lesenStand()[t.dataset.lesenHaken] = t.checked;
   else if (t.dataset.lesen) { lesenStand()[t.dataset.lesen] = t.dataset.lesen === 'cloud_rate' ? +t.value : t.value; if (t.dataset.lesen !== 'local_voice') zeichne(); }
   else if (t.name === 'minutes') { S.gen.minutes = +t.value; $('#stimmen-wahl').innerHTML = stimmenWahl(); }
-  else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value }).then(() => { if (S.gen.art === 'vorlesen') zeichne(); });
+  else if (t.name === 'gen-tts') stelleEin({ tts_engine: t.value }).then(() => { if (S.gen.art === 'vorlesen') zeichne(); else ladeBesetzung(); });
   else if (t.name === 'sys-backend') stelleEin({ llm_backend: t.value }, 'Umgestellt.').then(() => { S.pruef.skript = ''; zeichne(); });
   else if (t.dataset.modell) stelleEin({ [t.dataset.modell]: t.value.trim() }, 'Modellname übernommen.');
   else if (t.name === 'sys-tts') stelleEin({ tts_engine: t.value }, { dashscope: 'Ab jetzt sprechen die Cloud-Stimmen.', mlx_clone: 'Ab jetzt sprechen die Stimmen auf diesem Rechner.', mock: 'Ab jetzt Testtöne. Sendungen werden als simuliert markiert.' }[t.value]).then(() => { S.probe = {}; zeichne(); });
@@ -1118,6 +1318,13 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   const id = e.target.id;
   if (id === 'gen-topic') S.gen.topic = e.target.value;
+  else if (id === 'gen-ziel') S.gen.ziel = e.target.value;
+  else if (e.target.dataset.char && S.chars.edit) {
+    const pfad = e.target.dataset.char, f = S.chars.edit.f;
+    charSetze(f, pfad, pfad === 'cloud_rate' ? +e.target.value : e.target.value);
+    if (pfad === 'cloud_voice') $('#char-grammatik').textContent = charGrammatik(f.cloud_voice);
+    if (pfad === 'humor_art') $('#char-stufe-humor').textContent = charStufe('humor', f);
+  }
   else if (id === 'lesen-text') { lesenStand().text = e.target.value; const z = $('#lesen-zahl'); if (z) z.textContent = lesenSchaetzung(); }
   else if (id === 'lesen-titel') lesenStand().titel = e.target.value;
   else if (id === 'lesen-stil') lesenStand().stil = e.target.value;
@@ -1162,7 +1369,7 @@ document.addEventListener('submit', async (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey || !$('#dialog').hidden) return;
-  const view = { 1: 'kontext', 2: 'generator', 3: 'archiv', 4: 'player', 5: 'system', 6: 'stimmen' }[e.key];
+  const view = { 1: 'kontext', 2: 'generator', 3: 'archiv', 4: 'player', 5: 'system', 6: 'stimmen', 7: 'charaktere' }[e.key];
   if (view) { zeige(view); return; }
   if (e.key === ' ' && S.view === 'player' && S.ep && S.ep.audio && !e.target.closest('button')) { e.preventDefault(); const a = audio(); if (a.paused) AKTION.start(); else a.pause(); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.id === 'abwurf') { e.preventDefault(); AKTION.dateien(); }
@@ -1195,15 +1402,18 @@ async function hochfahren() {
   document.addEventListener('keydown', schluss, { once: true });
 
   const daten = Promise.all([ladeStatus(), ladeKontexte(), ladePodcasts(),
-    api('/api/formats').then((f) => { S.formats = f; }), api('/api/settings').then((s) => { S.settings = s; }), api('/api/voices').then((v) => { S.voices = v; }),
+    api('/api/formats').then((f) => { S.formats = f; }), api('/api/settings').then((s) => { S.settings = s; }), api('/api/voices').then((v) => { S.voices = v; }), ladeCharaktere(),
     api('/api/jobs/active').then((j) => { if (j) beobachte(j); })]).catch(fehler);
 
   if (!ruhig) for (const z of zeilen) { if (weg) break; text.textContent += z + '\n'; await new Promise((r) => setTimeout(r, 150)); }
   await daten;
+  // Wer zuletzt mit zwei Figuren gearbeitet hat, findet sie im Generator wieder vor
+  const zuletzt = (S.settings && S.settings.charaktere_zuletzt) || [];
+  if (zuletzt.length === 2 && zuletzt[0] !== zuletzt[1] && zuletzt.every(figur)) { S.gen.figuren = [...zuletzt]; S.gen.wer = 'figuren'; }
   // Direktlink: …/#player=<id> öffnet eine Sendung, …/#archiv einen Bereich
   const ziel = decodeURIComponent(location.hash.slice(1));
   if (ziel.startsWith('player=')) await ladeEpisode(ziel.slice(7));
-  else if (['kontext', 'generator', 'archiv', 'system', 'stimmen'].includes(ziel)) zeige(ziel);
+  else if (['kontext', 'generator', 'archiv', 'system', 'stimmen', 'charaktere'].includes(ziel)) zeige(ziel);
   else if (S.job && !nebenbei(S.job)) zeige('generator');
   else if (S.status && S.status.einrichtung_noetig) zeige('system');
   else zeige(S.contexts.length || !S.podcasts.length ? 'kontext' : 'archiv');

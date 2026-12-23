@@ -234,7 +234,17 @@ def _run_job(job: Job) -> None:
             if ctx:
                 contexts.append(ctx)
         job.say(f"{len(contexts)} Kontexte, zusammen {sum(c['words'] for c in contexts)} Wörter." if contexts else "Kein Kontext gewählt: Die Folge entsteht aus dem Modellwissen und wird als unbelegt markiert.")
-        script = scriptgen.make_script(contexts, p.get("topic", ""), p["format"], int(p["minutes"]), settings, job.say, lambda s, f: job.set(s, f))
+        besetzung = None
+        if p.get("charaktere"):
+            from . import charaktere
+
+            besetzung = charaktere.besetzen(p["charaktere"], settings)
+            for e in besetzung.values():
+                if e["stimme_fehlt"]:
+                    job.say(f"Achtung: Die Stimme von {e['name']} ist gerade nicht bereit. {e['name']} spricht mit der Stimme des Platzes.")
+        script = scriptgen.make_script(
+            contexts, p.get("topic", ""), p["format"], int(p["minutes"]), settings, job.say, lambda s, f: job.set(s, f), besetzung=besetzung, ziel=p.get("ziel", "")
+        )
         if job.cancel.is_set():
             raise render.Cancelled()
         ep = library.create(script, contexts, p.get("topic", ""), p["format"], int(p["minutes"]))

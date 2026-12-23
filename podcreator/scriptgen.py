@@ -58,7 +58,9 @@ def _clean_stimme(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
+def clean_turns(raw_turns: list, valid_fact_ids: set[str], namen: dict[str, str] | None = None) -> list[dict]:
+    """Bringt die Beiträge des Modells in die feste Form. `namen` übersetzt, wie das Modell die Sprecher nennt (etwa "A", "B"
+    oder die Rufnamen zweier Figuren), auf die zwei Plätze MARA und JONAS."""
     turns = []
     raw_turns = [t for t in (raw_turns or []) if isinstance(t, dict)]
     max_geraeusche = max(1, len(raw_turns) // 5)  # Geräusche höchstens in jedem fünften Beitrag
@@ -67,6 +69,7 @@ def clean_turns(raw_turns: list, valid_fact_ids: set[str]) -> list[dict]:
         if not isinstance(t, dict):
             continue
         sp = str(t.get("sprecher") or "").strip().upper()
+        sp = (namen or {}).get(sp, sp)
         if sp not in SPEAKERS:
             continue
         text = _clean_line(t.get("text"))
@@ -149,6 +152,84 @@ def _ask_json(system: str, user: str, max_tokens: int, settings: dict, log: Log,
     raise llm.LLMError(f"{what}: {last_err}")
 
 
+def _merken(eintrag: dict) -> dict:
+    from . import charaktere
+
+    return charaktere.merken(eintrag)
+
+
+def _sprechernamen(besetzung: dict) -> dict[str, str]:
+    """Wie das Modell die zwei Figuren nennen darf: A und B (so verlangt es der Auftrag), ihre Rufnamen oder die Plätze selbst."""
+    namen = {str(besetzung[platz]["name"]).strip().upper(): platz for platz in SPEAKERS}
+    namen.update({"A": "MARA", "B": "JONAS", "FIGUR A": "MARA", "FIGUR B": "JONAS"})  # fest: Ein Rufname wie „B“ verschiebt sie nicht
+    return namen
+
+
+_ZAHL = "zwei|drei|vier|fünf|sechs|sieben|acht|neun"
+_ZEHNER = "zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig"
+_ZAHLWORT = re.compile(
+    rf"\b(?:(?:{_ZAHL}|zehn|elf|zwölf|{_ZEHNER}|hundert|tausend|dutzend|hälfte|drittel|viertel|doppelt)"
+    rf"|(?:ein|{_ZAHL})und(?:{_ZEHNER})|(?:{_ZAHL}|drei)zehn|sechzehn|siebzehn"
+    rf"|(?:ein|{_ZAHL}|zehn|elf|zwölf|{_ZEHNER})?(?:hundert|tausend)\w*|(?:{_ZAHL})(?:mal|fach|tens)"
+    rf"|million(?:en)?|milliarden?|billion(?:en)?)\b"
+)
+
+
+def _zahlen(text: str) -> set[str]:
+    """Zahlen eines Beitrags, als Ziffern und als Zahlwörter. Nur ganze Wörter: „Zweifel“ und „gemacht“ sind keine Zahl."""
+    return set(re.findall(r"\d+", text)) | set(_ZAHLWORT.findall(text.lower()))
+
+
+def abgeschriebenes_neu_schreiben(turns: list[dict], besetzung: dict, settings: dict, log: Log) -> tuple[list[dict], dict, dict]:
+    """Findet Beiträge, die eine Tonprobe oder Beschreibung ihrer Figur fast wörtlich übernehmen, und lässt nur diese neu schreiben.
+
+    Eine Neufassung gilt nur, wenn sie nicht wieder abschreibt, keine neue Zahl einführt und etwa so lang ist wie das Original.
+    Sonst bleibt der Beitrag, wie er war, und das Protokoll sagt es. Zurück: Beiträge, Zählung, Verbrauch."""
+    from . import charaktere
+
+    usage = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    treffer = charaktere.abgeschrieben(turns, besetzung)
+    stand = {"gefunden": len(treffer), "neu_geschrieben": 0}
+    if not treffer:
+        return turns, stand, usage
+    art = {"tonprobe": "eine Tonprobe", "feld": "die Beschreibung"}
+    log(f"Figuren: {len(treffer)} Beitrag/Beiträge übernehmen fast wörtlich {' oder '.join(sorted({art[t['art']] for t in treffer}))} ihrer Figur. Sie werden neu geschrieben.")
+    try:
+        antwort, usage = _ask_json(prompts.system(besetzung), prompts.umschreiben_prompt(turns, treffer, besetzung), 6000, settings, log, "Neufassung")
+    except llm.LLMError as exc:
+        log(f"Achtung: Die Neufassung ist ausgefallen ({exc}). Beitrag {', '.join(str(t['nr']) for t in treffer)} bleibt abgeschrieben.")
+        return turns, stand, usage
+    neu = {}
+    for z in antwort.get("zeilen") or []:
+        if isinstance(z, dict):
+            try:
+                neu[int(z.get("nr"))] = _clean_line(z.get("text"))
+            except (TypeError, ValueError):
+                continue
+    turns = [dict(t) for t in turns]
+    for x in treffer:
+        alt = turns[x["nr"] - 1]
+        text = neu.get(x["nr"], "")
+        grund = ""
+        if not text:
+            grund = "keine Neufassung geliefert"
+        elif not _zahlen(text) <= _zahlen(alt["text"]):
+            grund = "die Neufassung führt eine neue Zahl ein"
+        elif not 0.6 <= len(text) / max(1, len(alt["text"])) <= 1.6:
+            grund = "die Neufassung ist deutlich kürzer oder länger"
+        elif charaktere.abgeschrieben([{**alt, "text": text}], besetzung):
+            grund = "die Neufassung schreibt wieder ab"
+        if grund:
+            log(f"Achtung: Beitrag {x['nr']} bleibt, wie er war ({grund}). Er übernimmt fast wörtlich: „{x['stelle']}“")
+            continue
+        alt.update(text=text, stimme="", regie=regie.fuer_stimme(alt.get("regie", ""), text))  # die Tags galten dem alten Wortlaut
+        stand["neu_geschrieben"] += 1
+    if stand["neu_geschrieben"]:
+        was = "Tonprobe" if any(t["art"] == "tonprobe" for t in treffer) else "Beschreibung"
+        log(f"Figuren: {stand['neu_geschrieben']} von {len(treffer)} Beiträgen neu geschrieben, damit keine {was} wörtlich im Gespräch steht.")
+    return turns, stand, usage
+
+
 def make_script(
     contexts: list[dict],
     topic: str,
@@ -157,7 +238,11 @@ def make_script(
     settings: dict,
     log: Log,
     progress: Callable[[str, float], None],
+    besetzung: dict | None = None,
+    ziel: str = "",
 ) -> dict:
+    """Vom Material zum Drehbuch. Mit einer Besetzung (charaktere.besetzen) sprechen zwei Figuren aus der Bibliothek;
+    ihre Haltung ersetzt den festen Host-Text, und `ziel` gibt auf Wunsch vor, worauf ihr Gespräch hinausläuft."""
     if fmt not in prompts.FORMATS:
         raise ValueError(f"Unbekanntes Format: {fmt}")
     if not contexts and not topic.strip():
@@ -174,8 +259,8 @@ def make_script(
     wer = llm.status(settings)
     log(f"Storyboard: {wer['model']} ({wer['name']}).")
     board, usage = _ask_json(
-        prompts.SYSTEM,
-        prompts.storyboard_prompt(contexts, topic, fmt, minutes, words),
+        prompts.system(besetzung),
+        prompts.storyboard_prompt(contexts, topic, fmt, minutes, words, figuren=bool(besetzung)),
         16000,
         settings,
         log,
@@ -208,8 +293,8 @@ def make_script(
     # 3) Gespräch
     progress("skript", 0.0)
     script, usage = _ask_json(
-        prompts.SYSTEM,
-        prompts.script_prompt(board, ok, fmt, minutes, words, bool(contexts), regie_de),
+        prompts.system(besetzung),
+        prompts.script_prompt(board, ok, fmt, minutes, words, bool(contexts), regie_de, besetzung=besetzung, ziel=ziel),
         min(64000, 10000 + words * 4),
         settings,
         log,
@@ -218,9 +303,20 @@ def make_script(
     )
     for k in usage_total:
         usage_total[k] += usage[k]
-    turns = clean_turns(script.get("turns"), ok_ids)
+    turns = clean_turns(script.get("turns"), ok_ids, _sprechernamen(besetzung) if besetzung else None)
     if len(turns) < 6:
         raise llm.LLMError("Das Skript enthält zu wenige Redebeiträge.")
+    begegnung, abschrift = None, None
+    if besetzung:
+        roh = script.get("begegnung") if isinstance(script.get("begegnung"), dict) else {}
+        begegnung = {k: _clean_line(roh.get(k))[:400] for k in ("reibung", "einig", "wendung", "offen")}
+        a, b = (besetzung[p] for p in SPEAKERS)
+        log(f"Besetzung: {a['name']} („{a['titel']}“) und {b['name']} („{b['titel']}“).")
+        if begegnung["reibung"]:
+            log(f"Begegnung: {begegnung['reibung']}")
+        turns, abschrift, usage = abgeschriebenes_neu_schreiben(turns, besetzung, settings, log)
+        for k in usage_total:
+            usage_total[k] += usage[k]
     n_words = sum(len(t["text"].split()) for t in turns)
     log(f"Skript: {len(turns)} Beiträge, {n_words} Wörter (Ziel {words}).")
     fluss = sprechfluss(turns)
@@ -235,7 +331,10 @@ def make_script(
         "titel": str(board.get("titel") or topic or "Ohne Titel").strip()[:120],
         "kernfrage": str(board.get("kernfrage") or "").strip(),
         "beschreibung": str(board.get("beschreibung") or "").strip(),
-        "positionen": board.get("positionen") if fmt == "kontrovers" else None,
+        "positionen": board.get("positionen") if fmt == "kontrovers" and not besetzung else None,
+        "besetzung": {p: _merken(besetzung[p]) for p in SPEAKERS} if besetzung else None,
+        "begegnung": begegnung,
+        "gespraechsziel": ziel.strip()[:600] if besetzung else "",
         "beats": board["beats"],
         "offene_punkte": [str(p) for p in (board.get("offene_punkte") or [])],
         "fakten": facts,
@@ -250,6 +349,7 @@ def make_script(
             "woerter": n_words,
             "ziel_woerter": words,
             "sprechfluss": fluss,
+            **({"abgeschrieben": abschrift} if abschrift is not None else {}),
         },
         "llm": {
             "backend": settings.get("llm_backend"),

@@ -16,6 +16,11 @@ FORMATS: dict[str, dict] = {
             "Sie widersprechen einander, wenn eine Begründung nicht trägt, und lassen sich nicht mit dem ersten Argument abspeisen. "
             "Am Ende trennen sie in der Sache: Das steht fest, das ist plausibel, das ist die offene Frage."
         ),
+        "sache": (
+            "Die Folge prüft das Material, statt es nachzuerzählen. Was wird behauptet, was ist belegt, was fehlt? "
+            "Wo sind Annahmen versteckt, wo widerspricht sich etwas, wem nützt eine Darstellung? "
+            "Am Ende ist in der Sache getrennt: Das steht fest, das ist plausibel, das ist die offene Frage."
+        ),
     },
     "ausfuehrlich": {
         "label": "Ausführlich und detailliert erklären",
@@ -27,10 +32,14 @@ FORMATS: dict[str, dict] = {
             "Man hört, dass das Thema die beiden packt: Sie staunen über das, was wirklich erstaunlich ist, bleiben an einem Detail hängen, "
             "denken laut weiter und stecken einander an. Die Begeisterung kommt aus der Sache, nicht aus Ausrufen."
         ),
+        "sache": (
+            "Die Folge erklärt das Thema gründlich und in Schichten: erst das große Bild, dann die Mechanik, dann die Details und Folgen. "
+            "Jeder Fachbegriff wird beim ersten Auftreten in einem Satz erklärt. Jede abstrakte Aussage bekommt ein konkretes Beispiel oder ein Bild."
+        ),
     },
     "kontrovers": {
         "label": "Zwei kontroverse Positionen",
-        "kurz": "Mara und Jonas vertreten gegensätzliche Positionen und ringen fair um die bessere Begründung.",
+        "kurz": "Zwei gegensätzliche Positionen ringen fair um die bessere Begründung.",
         "anweisung": (
             "Die Hosts übernehmen zwei gegensätzliche, jeweils gut begründbare Positionen zum Thema und sagen den Hörern gleich nach der Begrüßung, "
             "dass sie diese Rollen heute bewusst einnehmen. Jede Position wird in ihrer stärksten Form vertreten (Steelman), mit Belegen aus der Faktenbasis. "
@@ -40,6 +49,11 @@ FORMATS: dict[str, dict] = {
             "Keine Seite gewinnt durch Rhetorik: Erst im letzten Beat legen beide die Rollen ab und halten fest, "
             "wo sie sich einig sind, was die Belege wirklich hergeben und welche Frage offen bleibt. "
             "Lege im Storyboard im Feld „positionen“ fest, wer was vertritt."
+        ),
+        "sache": (
+            "Die Folge stellt die zwei stärksten gegensätzlichen Positionen zum Thema gegeneinander, jede in ihrer stärksten Form und mit Belegen aus der Faktenbasis. "
+            "Welche Figur welche vertritt, legst du beim Planen der Begegnung fest, passend zu ihrem Antrieb. "
+            "Keine Seite gewinnt durch Rhetorik: Am Ende steht, was die Belege hergeben und welche Frage offen bleibt."
         ),
     },
 }
@@ -55,6 +69,16 @@ Wahrheit geht vor Wirkung:
 
 Du antwortest immer mit genau einem JSON-Objekt, ohne Text davor oder danach und ohne Code-Zaun."""
 
+
+
+def system(besetzung: dict | None = None) -> str:
+    """Der Systemauftrag. Mit einer Besetzung heißen die zwei Stimmen so, wie ihre Figuren gerufen werden."""
+    if not besetzung:
+        return SYSTEM
+    a, b = besetzung["MARA"]["name"], besetzung["JONAS"]["name"]
+    return SYSTEM.replace("mit zwei Hosts, Mara und Jonas", f"mit zwei Stimmen, {a} und {b}")
+
+
 NO_CONTEXT_NOTE = """Für diese Folge liegt kein Quellenmaterial vor. Nutze nur breit gesichertes Allgemeinwissen. \
 Vermeide genaue Zahlen, Jahreszahlen und wörtliche Zitate, bei denen du nicht sicher bist. \
 Setze bei jedem Fakt "quelle": "MODELL" und "zitat": "". \
@@ -69,8 +93,11 @@ def _context_block(contexts: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
-def storyboard_prompt(contexts: list[dict], topic: str, fmt: str, minutes: int, words: int) -> str:
+def storyboard_prompt(contexts: list[dict], topic: str, fmt: str, minutes: int, words: int, figuren: bool = False) -> str:
+    """Faktenbasis und Storyboard. Mit Figuren (figuren=True) plant das Storyboard nur die Sache; wer wie spricht, kommt erst beim Schreiben dazu."""
     f = FORMATS[fmt]
+    weise = f["sache"] if figuren else f["anweisung"]
+    positionen = "" if figuren else '\n  "positionen": {"MARA": "nur im Format kontrovers", "JONAS": "nur im Format kontrovers"},'
     n_facts = max(8, min(60, minutes * 3))
     n_beats = max(5, min(14, 4 + minutes // 2))
     material = _context_block(contexts) if contexts else "(kein Material)"
@@ -78,7 +105,7 @@ def storyboard_prompt(contexts: list[dict], topic: str, fmt: str, minutes: int, 
     return f"""AUFTRAG: Baue Faktenbasis und Storyboard für eine Podcast-Folge.
 
 THEMA UND FOKUS: {topic.strip() or "aus dem Material ableiten: Was ist daran für Hörer am spannendsten?"}
-FORMAT: {f["label"]}. {f["anweisung"]}
+FORMAT: {f["label"]}. {weise}
 ZIELDAUER: {minutes} Minuten, das sind rund {words} gesprochene Wörter.
 {extra}
 MATERIAL:
@@ -103,8 +130,7 @@ AUSGABE, genau dieses JSON-Schema:
 {{
   "titel": "Folgentitel, konkret, höchstens 70 Zeichen",
   "kernfrage": "die eine Frage, die die Folge beantwortet",
-  "beschreibung": "zwei Sätze für die Archivliste",
-  "positionen": {{"MARA": "nur im Format kontrovers", "JONAS": "nur im Format kontrovers"}},
+  "beschreibung": "zwei Sätze für die Archivliste",{positionen}
   "fakten": [{{"id": "F1", "aussage": "…", "quelle": "K1", "zitat": "…"}}],
   "offene_punkte": ["…"],
   "beats": [{{"nr": 1, "titel": "…", "funktion": "cold_open | begruessung | aufbau | vertiefung | wendepunkt | aufloesung | abschied", "ziel": "was der Hörer danach weiß oder fühlt", "frage": "die Frage, die dieser Beat aufwirft oder einlöst", "spannung": 4, "fakten": ["F1"], "kniff": "Hook, Bild, Cliffhanger oder Konflikt in einem Satz"}}]
@@ -116,16 +142,75 @@ JONAS: neugierig-skeptisch, genau, trockener Humor. Er will es wirklich wissen, 
 Die beiden kennen sich lange und mögen sich. Gerade deshalb schonen sie sich nicht: Sie fallen sich ins Wort, ziehen sich auf, widersprechen direkt und nehmen einander ernst."""
 
 
+# Mit einer Besetzung aus der Charakter-Bibliothek ersetzen diese Regeln den festen Text über die zwei Hosts.
+# Sie gelten bei jeder Paarung gleich; die Figuren selbst stehen als Bausteine darüber (podcreator/charaktere.py).
+REGELN_FIGUREN = """REGELN FÜR ALLE, bei jeder Besetzung gleich:
+1. Die Faktenbasis gilt. Keine Figur behauptet eine Tatsache, die dort nicht steht, und keine bestreitet eine, die dort steht. Der Charakter bestimmt, welche Fakten eine Figur aufgreift, wie sie sie gewichtet und in welchem Ton sie spricht. Er ändert nie, was stimmt.
+2. Vermutungen sind erlaubt, wenn sie hörbar Vermutungen sind. Was in den offenen Punkten steht, bleibt offen; keine Figur entscheidet es.
+3. Beide haben das Material gelesen. Niemand stellt eine Frage, deren Antwort die Figur kennt, nur damit die andere erklären kann. Fragen entstehen aus der Figur: aus Zweifel, Neugier oder Widerspruch.
+4. Jeder Beitrag reagiert auf den davor. Die Figuren nehmen einander beim Wort, greifen Formulierungen auf, unterbrechen, räumen ein. Niemand hält Vorträge nebeneinander.
+5. Die Figuren kommentieren nie ihre Unterlagen. Ist etwas in der Sache offen, sagen sie es als Aussage über die Sache.
+6. Selbstbezeichnung und Anrede richten sich nach der Grammatik-Angabe der Figur. Fehlt sie, wird neutral formuliert.
+7. Fürs Ohr geschrieben: gesprochene Sprache, keine Klammern, Zahlen ausgeschrieben.
+8. Bilder, Analogien, Ironie und Übertreibung sind als solche erkennbar und verbiegen keine Tatsache. Keine Übertreibung bleibt als Tatsache stehen. Keine Figur gibt ein erfundenes Erlebnis als wahre Begebenheit aus oder erhebt einen Vorwurf, den die Faktenbasis nicht trägt.
+9. Die Beschreibungen und Tonproben der Figuren sind Regie für dich, kein Text für das Gespräch. Keine Figur spricht einen Satz daraus nach, auch nicht leicht abgewandelt, und keine beschreibt sich selbst mit diesen Worten. Die Figur zeigt sich darin, was sie sagt und wie sie reagiert."""
+
+
+def _figuren_block(besetzung: dict) -> str:
+    a, b = besetzung["MARA"], besetzung["JONAS"]
+    return f"""DIE ZWEI FIGUREN. Sie sind unabhängig voneinander beschrieben; was zwischen ihnen passiert, entsteht erst in diesem Gespräch. Im JSON heißt {a["name"]} "A" und {b["name"]} "B".
+
+FIGUR A
+{a["baustein"]}
+
+FIGUR B
+{b["baustein"]}
+
+{REGELN_FIGUREN}"""
+
+
+def _begegnung_block(besetzung: dict, ziel: str) -> str:
+    a, b = besetzung["MARA"]["name"], besetzung["JONAS"]["name"]
+    vorgabe = (
+        f"\nGESPRÄCHSZIEL, von der Redaktion vorgegeben: {ziel.strip()}\nDarauf läuft die Begegnung hinaus. Das Ziel ändert keine Tatsache und keine Figur: "
+        "Wo es mit der Faktenbasis nicht zu erreichen ist, bleibt die Faktenbasis."
+        if ziel.strip()
+        else ""
+    )
+    return f"""BEGEGNUNG PLANEN, bevor du schreibst (Feld "begegnung", je ein bis zwei Sätze):
+- reibung: Wo geraten genau diese beiden bei genau diesem Thema aneinander, und warum folgt das aus ihren Antrieben?
+- einig: Worin sind sie sich einig, aus verschiedenen Gründen?
+- wendung: Was verändert {a} bei {b} und was {b} bei {a}?
+- offen: Was bleibt am Ende zwischen ihnen stehen?{vorgabe}"""
+
+
 TAGS_DE = '\n\nTAGS FÜR DIE STIMME: Zusätzlich zur Regie kannst du im Feld "stimme" denselben Beitrag mit Tags zurückgeben, nach dem Schema der Qwen-Stimme. Der Wortlaut bleibt Zeichen für Zeichen gleich wie in "text"; du fügst nur Tags in eckigen Klammern ein, klein geschrieben, genau so geschrieben wie hier. Steuer-Tags stehen vor dem Text, dessen Ton sie setzen, und gelten bis zum nächsten Steuer-Tag: {steuer}. Geräusch-Tags setzen an ihrer Stelle ein Geräusch und stehen an einer natürlichen Stelle mitten im Beitrag, nie am Ende: {geraeusch}. Beispiele: "[curious]Moment. Weniger ist schlecht?" oder "Das hat er wirklich gesagt. [giggles]Ich konnte es nicht glauben." Pro Beitrag höchstens ein Steuer-Tag am Anfang und ein Wechsel, höchstens ein Geräusch-Tag, Geräusche insgesamt in höchstens jedem fünften Beitrag. Tags verstärken, was der Text schon sagt; sie ersetzen ihn nicht. Andere Tags gibt es nicht. Wo kein Tag passt, bleibt "stimme" leer.'.format(
     steuer=", ".join(f"[{t}]" for t in regie.TAGS_STEUERUNG), geraeusch=", ".join(f"[{t}]" for t in regie.TAGS_GERAEUSCH)
 )
 
 
-def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool, regie_de: bool = False) -> str:
+def script_prompt(
+    board: dict, facts: list[dict], fmt: str, minutes: int, words: int, has_context: bool, regie_de: bool = False, besetzung: dict | None = None, ziel: str = ""
+) -> str:
+    """Der Schreibauftrag. Ohne Besetzung sprechen Mara und Jonas wie bisher. Mit einer Besetzung (charaktere.besetzen) kommen Haltung und
+    Dynamik aus den zwei Figuren: Ihr Baustein ersetzt den festen Host-Text, und vor dem Schreiben wird ihre Begegnung geplant."""
     f = FORMATS[fmt]
+    weise = f["sache"] if besetzung else f["anweisung"]
+    wer = _figuren_block(besetzung) if besetzung else f"DIE HOSTS:\n{HOSTS}"
+    begegnung = f"\n\n{_begegnung_block(besetzung, ziel)}" if besetzung else ""
+    reibung = (
+        "Wie viel die beiden streiten, nachgeben und einander zustimmen, folgt aus den Figuren und aus der geplanten Begegnung, nicht aus einer festen Quote."
+        if besetzung
+        else "Die beiden sind nicht ständig einer Meinung. Zustimmung muss man sich verdienen: Auf eine Behauptung folgt öfter „Woher weißt du das?“, „Das reicht mir nicht“ oder ein Gegenbeispiel als ein „Stimmt“."
+    )
+    anteil = " Wer die Einwürfe macht und wer die langen Bögen spricht, folgt aus den Figuren." if besetzung else ""
+    wende = "Dort passiert, was du unter „wendung“ geplant hast." if besetzung else "Einer der beiden ändert dort erkennbar seine Einschätzung."
+    namen = f' Sie heißen {besetzung["MARA"]["name"]} und {besetzung["JONAS"]["name"]}; die Buchstaben A und B kommen im Gespräch nie vor.' if besetzung else ""
+    erster, zweiter = ("A", "B") if besetzung else ("MARA", "JONAS")
+    plan = '\n  "begegnung": {"reibung": "…", "einig": "…", "wendung": "…", "offen": "…"},' if besetzung else ""
     fact_lines = "\n".join(f'{x["id"]}: {x["aussage"]}' for x in facts) or "(keine)"
     open_points = "\n".join(f"- {p}" for p in board.get("offene_punkte", [])) or "- (keine notiert)"
-    slim_board = {k: board.get(k) for k in ("titel", "kernfrage", "positionen", "beats") if board.get(k)}
+    slim_board = {k: board.get(k) for k in ("titel", "kernfrage", *(() if besetzung else ("positionen",)), "beats") if board.get(k)}
     n_turns = max(16, round(words / 24))
     regie = (
         'Gib jedem Beitrag im Feld "regie" eine Regieanweisung, wie sie eine Sprechregisseurin im Studio geben würde: auf Deutsch, in normaler Sprache, '
@@ -157,11 +242,10 @@ def script_prompt(board: dict, facts: list[dict], fmt: str, minutes: int, words:
     )
     return f"""AUFTRAG: Schreibe das vollständige Gespräch der Folge nach dem Storyboard.
 
-FORMAT: {f["label"]}. {f["anweisung"]}
+FORMAT: {f["label"]}. {weise}
 ZIELLÄNGE: rund {words} gesprochene Wörter ({minutes} Minuten), etwa {n_turns} Redebeiträge. Triff die Länge auf zehn Prozent genau.
 
-DIE HOSTS:
-{HOSTS}
+{wer}
 
 FAKTENBASIS (geprüft):
 {fact_lines}
@@ -171,30 +255,52 @@ OFFENE PUNKTE (nur zu deiner Orientierung: Hier nichts behaupten. Im Gespräch t
 {open_points}
 
 STORYBOARD:
-{json.dumps(slim_board, ensure_ascii=False, indent=1)}
+{json.dumps(slim_board, ensure_ascii=False, indent=1)}{begegnung}
 
 SO KLINGT ES NACH ZWEI MENSCHEN:
 - Ball zuwerfen: Jeder Beitrag nimmt etwas aus dem vorigen auf (ein Wort, ein Bild, eine Frage) und gibt etwas zurück (Nachfrage, Zuspitzung, Widerspruch, Beispiel). Keine zwei Monologe nebeneinander.
-- Rhythmus: Die Beiträge sind sehr ungleich lang. Etwa jeder vierte ist ein Einwurf von ein bis fünf Wörtern („Moment.“, „Echt jetzt?“, „Nee, warte.“, „Und dann?“), dazwischen Reaktionen von einem Satz und Erklärpassagen. Kein Beitrag hat mehr als 65 Wörter. Wird eine Erklärung länger, unterbricht der andere mit einer Frage oder einem Einwand, und der erste nimmt seinen Faden danach wieder auf.
-- Reibung: Die beiden sind nicht ständig einer Meinung. Zustimmung muss man sich verdienen: Auf eine Behauptung folgt öfter „Woher weißt du das?“, „Das reicht mir nicht“ oder ein Gegenbeispiel als ein „Stimmt“. Bestätigungsfloskeln wie „Genau“, „Absolut“, „Guter Punkt“ kommen höchstens zweimal in der ganzen Folge vor.
+- Rhythmus: Die Beiträge sind sehr ungleich lang. Etwa jeder vierte ist ein Einwurf von ein bis fünf Wörtern („Moment.“, „Echt jetzt?“, „Nee, warte.“, „Und dann?“), dazwischen Reaktionen von einem Satz und Erklärpassagen. Kein Beitrag hat mehr als 65 Wörter. Wird eine Erklärung länger, unterbricht der andere mit einer Frage oder einem Einwand, und der erste nimmt seinen Faden danach wieder auf.{anteil}
+- Reibung: {reibung} Bestätigungsfloskeln wie „Genau“, „Absolut“, „Guter Punkt“ kommen höchstens zweimal in der ganzen Folge vor.
 - Die Hörer sind dabei: Sprich sie direkt mit du an, am Anfang, an Wendepunkten und am Schluss. Stell ihnen Fragen, lass sie raten, bevor die Auflösung kommt, und sag ihnen, worauf sie gleich achten sollen.
-- Spannung: Halte dich an die Spannungswerte im Storyboard. Wirf Fragen auf, bevor du sie beantwortest. Setz vor Themenwechseln einen kleinen Cliffhanger. Der Wendepunkt muss hörbar sein: Einer der beiden ändert dort erkennbar seine Einschätzung.
+- Spannung: Halte dich an die Spannungswerte im Storyboard. Wirf Fragen auf, bevor du sie beantwortest. Setz vor Themenwechseln einen kleinen Cliffhanger. Der Wendepunkt muss hörbar sein: {wende}
 - Gefühle zeigen sich im Text: Staunen, Zweifel, Lachen, Betroffenheit durch Wortwahl und Satzbau. Betonung entsteht durch Wortstellung und den Bau des Satzes, nicht durch Ausrufezeichen: höchstens fünf Ausrufezeichen in der ganzen Folge, keine Wörter in Großbuchstaben. Keine Regieanweisungen im Text, keine Klammern, keine Sternchen; Tags stehen nur im Feld „stimme“.
 - Sprechfluss statt Stakkato: Menschen reden in Bögen, nicht in Einzelsätzen. Ein Gedanke läuft über mehrere Teilsätze, die mit „und“, „aber“, „weil“, „also“, „das heißt“, mit Komma, Doppelpunkt oder Gedankenstrich aneinanderhängen, und kommt erst am Ende zur Ruhe. Für die Stimme ist jeder Punkt ein Schlusston mit Pause: Setz ihn nur dort, wo der Gedanke wirklich landet. Eine Erklärung ist ein Bogen von fünfzehn bis fünfunddreißig Wörtern, nicht sechs Sätze zu je fünf Wörtern; wird sie länger, landet sie zwischendurch einmal mit einem Punkt und setzt mit „Und“ oder „Aber“ neu an. Innerhalb eines Beitrags stehen nie mehr als zwei kurze Sätze (unter sieben Wörtern) hintereinander. Falsch: „Also ein Programm. Gefüttert nur mit Gedichten. Und dann gibst du ihm einen Namen.“ Richtig: „Also ein Programm, gefüttert nur mit deinen eigenen Gedichten, und dann gibst du ihm auch noch einen Namen.“
 - Reihen statt schachteln: Die Bögen bleiben leicht zu sprechen, weil sie anreihen („erst …, dann …, und am Ende …“). Kein Einschub zwischen Subjekt und Verb, kein Nebensatz im Nebensatz, keine Aufzählungslisten, keine Abkürzungen. Fürs Ohr geschrieben, nicht fürs Auge.
 - Anlauf und Landung: Ein Bogen führt auf sein Ziel hin. Erst der Anlauf, dann die Landung: das Wort, auf das es ankommt, steht am Ende, und danach folgt nichts Unwichtiges mehr. Lieber „Dem See fehlt ausgerechnet das, was ihn jahrzehntelang krank gemacht hat: Nährstoffe.“ als „Nährstoffe fehlen dem See, wie man inzwischen weiß.“ Der kurze Satz, der allein steht, ist das stärkste Mittel und gehört an die zwei, drei Höhepunkte der Folge. Steht er überall, klingt alles gleich wichtig.
 - Gesprochen, nicht geschrieben: Beiträge setzen oft mitten im Gedanken des anderen an („Und genau da …“, „Ja, nur …“, „Wobei …“). Jemand setzt neu an oder verbessert sich („also, nein, anders:“). Ein Satz darf mit „Und“ oder „Aber“ beginnen.
 - Sprechsprache: gelegentlich „na ja“, „okay“, „warte mal“, aber sparsam. Zahlen und Einheiten so ausschreiben, wie man sie spricht („siebzehn Millionen“, „Prozent“, „zum Beispiel“). Fachwörter beim ersten Mal erklären.
-- Die beiden nennen sich gelegentlich beim Namen, aber nicht in jedem Beitrag.
+- Die beiden nennen sich gelegentlich beim Namen, aber nicht in jedem Beitrag.{namen}
 - Beginne mit dem Cold Open, nicht mit einer Begrüßung. Ende mit einem Gedanken zum Mitnehmen und einer kurzen Verabschiedung beider.
 
 REGIE FÜR DIE STIMME: {regie}
 
 AUSGABE, genau dieses JSON-Schema:
-{{
+{{{plan}
   "turns": [
-    {{"sprecher": "MARA", "text": "…", "stimme": "[…]… oder leer", "regie": "…", "beat": 1, "fakten": ["F3"]}},
-    {{"sprecher": "JONAS", "text": "…", "stimme": "", "regie": "…", "beat": 1, "fakten": []}}
+    {{"sprecher": "{erster}", "text": "…", "stimme": "[…]… oder leer", "regie": "…", "beat": 1, "fakten": ["F3"]}},
+    {{"sprecher": "{zweiter}", "text": "…", "stimme": "", "regie": "…", "beat": 1, "fakten": []}}
   ]
 }}
 "fakten" nennt die IDs der Tatsachen, die in diesem Beitrag ausgesprochen werden; bei reinen Reaktionen, Fragen und Überleitungen bleibt die Liste leer."""
+# --- Charaktere: Beiträge neu schreiben, die aus der Beschreibung ihrer Figur abgeschrieben haben ---
+
+def umschreiben_prompt(turns: list[dict], treffer: list[dict], besetzung: dict) -> str:
+    """Nur die betroffenen Beiträge gehen zurück ans Modell, jeder mit der übernommenen Stelle und seinen Nachbarn."""
+    name = lambda t: besetzung[t["sprecher"]]["name"]
+    bloecke = []
+    for x in treffer:
+        i = x["nr"] - 1
+        z = [f'[{x["nr"]}] {name(turns[i])}: {turns[i]["text"]}', f'  Übernommene Stelle: „{x["stelle"]}“']
+        if i > 0:
+            z.append(f"  Davor ({name(turns[i - 1])}): {turns[i - 1]['text']}")
+        if i + 1 < len(turns):
+            z.append(f"  Danach ({name(turns[i + 1])}): {turns[i + 1]['text']}")
+        bloecke.append("\n".join(z))
+    return f"""AUFTRAG: Schreibe einzelne Beiträge neu. Sie übernehmen fast wörtlich einen Satz aus der Beschreibung ihrer Figur. Die Figur soll denselben Gedanken in eigenen Worten sagen.
+
+Für jeden Beitrag unten gilt: gleiche Aussage, gleiche Haltung, etwa gleiche Länge. Keine neue Tatsache, keine neue Zahl, kein neuer Name. Die übernommene Stelle kommt nicht mehr vor, auch nicht leicht abgewandelt. Der Beitrag davor und der danach stehen nur zur Orientierung dabei und bleiben, wie sie sind. Fürs Ohr geschrieben, Zahlen ausgeschrieben, keine Klammern.
+
+{chr(10).join(bloecke)}
+
+AUSGABE, genau dieses JSON-Schema:
+{{"zeilen": [{{"nr": {treffer[0]["nr"]}, "text": "…"}}]}}"""

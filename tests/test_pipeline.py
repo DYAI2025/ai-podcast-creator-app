@@ -125,7 +125,7 @@ def test_jeder_startaufruf_der_oberflaeche_hat_eine_route():
 
     js = (config.WEB_DIR / "app.js").read_text("utf-8")
     paths = sorted(set(re.findall(r"api\('(/api/[a-z/]+)'\)", js)))
-    assert {"/api/status", "/api/formats", "/api/settings", "/api/voices"} <= set(paths)
+    assert {"/api/status", "/api/formats", "/api/settings", "/api/voices", "/api/charaktere"} <= set(paths)
     c = TestClient(app, base_url="http://127.0.0.1:8765")
     assert {p: c.get(p).status_code for p in paths} == {p: 200 for p in paths}
     assert [f["id"] for f in c.get("/api/formats").json()] == ["kritisch", "ausfuehrlich", "kontrovers"]
@@ -504,7 +504,8 @@ def test_stimmen_werkstatt_klonen_variante_loeschen(monkeypatch):
     assert c.post("/api/stimmen/klonen", json={"marke": lang["marke"], "name": "Meine Stimme", "einwilligung": True}).status_code in (404, 422)
 
     # In Auswahllisten und als Vorlesestimme nutzbar
-    assert {"key": "eigen:" + k, "label": "Meine Stimme", "cloud": True, "lokal": True} in c.get("/api/voices").json()["eigene"]
+    eigene = c.get("/api/voices").json()["eigene"]
+    assert {"key": "eigen:" + k, "label": "Meine Stimme", "cloud": True, "lokal": True, "geschlecht": "m"} in eigene, eigene
     assert c.post("/api/settings", json={"hosts": {"JONAS": {"cloud_voice": "eigen:" + k}}}).status_code == 200
     assert c.post("/api/settings", json={"hosts": {"JONAS": {"cloud_voice": "eigen:gibtsnicht"}}}).status_code == 422
 
@@ -1131,3 +1132,312 @@ def test_lautheit_behaelt_die_dynamik_zwischen_den_beitraegen(monkeypatch):
     pegel = [audio.rms_db(a[int(x["start_s"] * sr) : int(x["ende_s"] * sr)]) for x in ep["turns"]]
     assert len(pegel) == 2 and 3.0 <= pegel[1] - pegel[0] <= 6.5, pegel
     library.delete(ep["id"])
+# --- Charaktere: Bibliothek einzelner Figuren, zwei davon führen das Gespräch ---
+
+FIGUR_EIGEN = {
+    "titel": "Nüchtern am Zahlenwerk", "rufname": "Luca", "cloud_voice": "xunanchuan", "cloud_rate": 0.9,
+    "wesen": "Glaubt erst, was sich nachrechnen lässt.", "antrieb": "Will wissen, was die Zahl wirklich misst.", "ziel": "prüfen",
+    "regler": {"pruefschaerfe": 9, "humor": 0}, "antwort": "nachdenklich",
+    "tonproben": ["Rechnen wir das einmal ganz langsam nach."], "klang": "Trocken und beiläufig, ohne Eile.",
+}
+FIGUREN_ANTWORT = {
+    "begegnung": {"reibung": "Alex will verstehen, Kim will den Widerspruch zeigen.", "einig": "Beide trauen keiner glatten Erklärung.",
+                  "wendung": "Kim räumt ein, dass sauberes Wasser ein Erfolg ist.", "offen": "Ob weniger Fisch der Preis dafür ist."},
+    "turns": [
+        {"sprecher": "A", "text": "Stell dir vor, ein See ist so sauber, dass sich Leute darüber beschweren.", "regie": "Setzt ruhig an, neugierig.", "beat": 1, "fakten": []},
+        {"sprecher": "B", "text": "Ganz toll, wirklich, es hat nur niemand gemerkt, dass der See dabei leer wird.", "regie": "Trocken, beiläufig.", "beat": 1, "fakten": []},
+        {"sprecher": "A", "text": "Der Bodensee versorgt rund vier Millionen Menschen mit Trinkwasser, und genau das ist der Punkt.", "regie": "Bestimmt.", "beat": 1, "fakten": ["F1"]},
+        {"sprecher": "B", "text": "Und wie tief ist er?", "regie": "Hakt ein.", "beat": 1, "fakten": []},
+        {"sprecher": "A", "text": "An der tiefsten Stelle zweihunderteinundfünfzig Meter.", "regie": "Ruhig.", "beat": 2, "fakten": ["F2"]},
+        {"sprecher": "KIM", "text": "Dann bleibt die Frage, wer den Preis dafür zahlt.", "regie": "Leiser, lässt offen.", "beat": 2, "fakten": []},
+        {"sprecher": "A", "text": "Danke fürs Zuhören, bis zum nächsten Mal.", "regie": "Warm.", "beat": 2, "fakten": []},
+    ],
+}
+
+
+def _figuren_llm(gesehen: list, neu: dict | None = None):
+    def fake(system, user, max_tokens, settings, on_progress=None):
+        gesehen.append((system, user))
+        if "Storyboard für eine Podcast-Folge" in user:
+            payload = BOARD
+        elif "Schreibe einzelne Beiträge neu" in user:
+            payload = neu or {"zeilen": [{"nr": 2, "text": "Großartig, nur hat es am Ufer offenbar keiner mitbekommen, dass der See dabei leer wird."}]}
+        else:
+            payload = FIGUREN_ANTWORT
+        return {"text": json.dumps(payload, ensure_ascii=False), "input_tokens": 10, "output_tokens": 20, "backend": "api", "cost_usd": 0.01}
+    return fake
+
+
+def test_charaktere_bibliothek_startfiguren_eigene_und_pruefung():
+    from podcreator import charaktere
+
+    start = [f for f in charaktere.alle() if f["herkunft"] == "start"]
+    assert [f["id"] for f in start][:2] == ["klar-und-verbunden", "ungeduldig-nach-vorn"] and len(start) == 6
+    assert len({f["rufname"] for f in start}) == 6, "jede Startfigur hat einen eigenen Rufnamen, sonst lassen sich zwei nicht zusammen besetzen"
+    assert all(f["cloud_voice"] == "" for f in start), "Startfiguren bringen keine Stimme mit; sie nehmen die Stimme des Platzes, bis eine zugewiesen ist"
+    assert all(set(f["regler"]) == set(charaktere.REGLER) and f["ziel"] in charaktere.ZIEL and f["tonproben"] for f in start)
+
+    f = charaktere.speichern(FIGUR_EIGEN)
+    assert f["id"] == "nuechtern-am-zahlenwerk" and f["herkunft"] == "eigen"
+    assert f["regler"]["pruefschaerfe"] == 5 and f["regler"]["humor"] == 1 and f["regler"]["neugier"] == 3, "Regler bleiben zwischen 1 und 5, fehlende stehen in der Mitte"
+    assert charaktere.laden(f["id"])["cloud_rate"] == 0.9 and (charaktere.ordner() / "nuechtern-am-zahlenwerk.json").exists()
+    assert charaktere.speichern(FIGUR_EIGEN)["id"] == "nuechtern-am-zahlenwerk-2", "gleicher Titel überschreibt nichts"
+    assert charaktere.speichern({**FIGUR_EIGEN, "wesen": "Rechnet nach."}, "nuechtern-am-zahlenwerk")["wesen"] == "Rechnet nach."
+    for kaputt, wort in (({**FIGUR_EIGEN, "titel": " "}, "Titel"), ({**FIGUR_EIGEN, "ziel": "siegen"}, "Ziel"), ({**FIGUR_EIGEN, "cloud_voice": "gibtsnicht"}, "Stimme"),
+                         ({**FIGUR_EIGEN, "rufname": "A"}, "Rufname")):
+        try:
+            charaktere.speichern(kaputt)
+            raise AssertionError(f"hätte abgelehnt werden müssen: {wort}")
+        except charaktere.CharakterError as exc:
+            assert wort in str(exc)
+
+    # eine Startfigur anpassen legt eine eigene Fassung darüber; Löschen stellt die mitgelieferte wieder her
+    angepasst = charaktere.speichern({**charaktere.laden("spitz-mit-ironie"), "rufname": "Charlie"}, "spitz-mit-ironie")
+    assert angepasst["herkunft"] == "angepasst" and charaktere.laden("spitz-mit-ironie")["rufname"] == "Charlie"
+    assert charaktere.loeschen("spitz-mit-ironie") == "zurueckgesetzt" and charaktere.laden("spitz-mit-ironie")["rufname"] == "Kim"
+    try:
+        charaktere.loeschen("spitz-mit-ironie")
+        raise AssertionError("eine unveränderte Startfigur lässt sich nicht löschen")
+    except charaktere.CharakterError:
+        pass
+    assert charaktere.loeschen("nuechtern-am-zahlenwerk-2") == "geloescht" and charaktere.loeschen("nuechtern-am-zahlenwerk") == "geloescht"
+    assert [x["id"] for x in charaktere.alle() if x["herkunft"] != "start"] == []
+
+
+def test_besetzung_grammatik_kommt_aus_der_stimme():
+    """Die Figur hat kein Geschlecht. Selbstbezeichnung und Anrede richten sich nach der Stimme, die sie spricht."""
+    from podcreator import charaktere
+
+    s = config.load_settings()
+    s["tts_engine"] = "dashscope"
+    s["hosts"]["MARA"]["cloud_voice"], s["hosts"]["JONAS"]["cloud_voice"] = "longanlingxin", "xunanchuan"
+    b = charaktere.besetzen(["klar-und-verbunden", "spitz-mit-ironie"], s)
+    assert (b["MARA"]["name"], b["MARA"]["geschlecht"], b["MARA"]["cloud_voice"]) == ("Alex", "f", "longanlingxin")
+    assert (b["JONAS"]["name"], b["JONAS"]["geschlecht"], b["JONAS"]["cloud_voice"]) == ("Kim", "m", "xunanchuan")
+    assert "Alex spricht die Figur „Klar und verbunden“. Grammatik: weiblich." in b["MARA"]["baustein"]
+    assert "Grammatik: männlich." in b["JONAS"]["baustein"] and charaktere.REGLER["pruefschaerfe"][5] in b["JONAS"]["baustein"]
+    assert "ironisch" in b["JONAS"]["baustein"] and "nie wörtlich verwenden" in b["JONAS"]["baustein"]
+    # dieselben zwei Figuren, Plätze getauscht: Die Grammatik wandert mit der Stimme, nicht mit der Figur
+    t = charaktere.besetzen(["spitz-mit-ironie", "klar-und-verbunden"], s)
+    assert t["MARA"]["name"] == "Kim" and "Grammatik: weiblich." in t["MARA"]["baustein"] and "Grammatik: männlich." in t["JONAS"]["baustein"]
+    # eine zugewiesene Stimme geht vor der Stimme des Platzes, mit ihrem Geschlecht und ihrem Tempo
+    eigen = charaktere.speichern(FIGUR_EIGEN)
+    z = charaktere.besetzen([eigen["id"], "klar-und-verbunden"], s)
+    assert (z["MARA"]["cloud_voice"], z["MARA"]["cloud_rate"], z["MARA"]["geschlecht"]) == ("xunanchuan", 0.9, "m")
+    # eine Stimme ohne Angabe: neutral formulieren
+    assert "Grammatik: keine Angabe." in charaktere.baustein(charaktere.laden("klar-und-verbunden"), "Alex", "")
+    for ids, wort in ((["klar-und-verbunden"], "zwei"), (["klar-und-verbunden", "klar-und-verbunden"], "zweimal"), (["klar-und-verbunden", "gibtsnicht"], "nicht gefunden")):
+        try:
+            charaktere.besetzen(ids, s)
+            raise AssertionError(f"hätte abgelehnt werden müssen: {ids}")
+        except charaktere.CharakterError as exc:
+            assert wort in str(exc), exc
+    gleich = charaktere.speichern({**FIGUR_EIGEN, "titel": "Zweite Figur", "rufname": "Alex"})
+    try:
+        charaktere.besetzen(["klar-und-verbunden", gleich["id"]], s)
+        raise AssertionError("zwei Figuren mit demselben Rufnamen lassen sich im Gespräch nicht auseinanderhalten")
+    except charaktere.CharakterError as exc:
+        assert "Rufname" in str(exc)
+    charaktere.loeschen(eigen["id"]), charaktere.loeschen(gleich["id"])
+
+
+def test_drehbuch_aus_zwei_charakteren(monkeypatch):
+    """Mit einer Besetzung kommt die Dynamik aus den Figuren: kein fester Host-Text, eine geplante Begegnung, dieselbe Faktenprüfung."""
+    from podcreator import charaktere, prompts
+
+    gesehen, meldungen = [], []
+    monkeypatch.setattr(llm, "complete", _figuren_llm(gesehen))
+    s = {**config.load_settings(), "tts_engine": "dashscope"}
+    b = charaktere.besetzen(["klar-und-verbunden", "spitz-mit-ironie"], s)
+    kontext = [{"id": "c1", "title": "Bodensee", "kind": "text", "text": SOURCE}]
+    skript = scriptgen.make_script(kontext, "Bodensee", "kontrovers", 1, s, meldungen.append, lambda *a: None, besetzung=b, ziel="Am Ende sollen die beiden uneins bleiben.")
+
+    (sys_board, board), (sys_skript, auftrag) = gesehen[0], gesehen[1]
+    assert "Mara" not in sys_board and "Jonas" not in sys_skript and "Alex und Kim" in sys_skript
+    assert "FIGUR A\nAlex spricht die Figur „Klar und verbunden“" in auftrag and "FIGUR B\nKim spricht die Figur „Spitz mit Ironie“" in auftrag
+    assert "REGELN FÜR ALLE" in auftrag and "BEGEGNUNG PLANEN" in auftrag and "Am Ende sollen die beiden uneins bleiben." in auftrag
+    assert "kennen sich lange" not in auftrag and "Zustimmung muss man sich verdienen" not in auftrag, "die feste Paardynamik entfällt"
+    assert "übernehmen zwei gegensätzliche" not in auftrag and "Die Hosts" not in auftrag and "MARA" not in auftrag
+    assert '"sprecher": "A"' in auftrag and "Sprechfluss statt Stakkato" in auftrag, "das Handwerk fürs Ohr bleibt"
+    assert '"MARA": "nur im Format kontrovers"' not in board
+
+    assert [t["sprecher"] for t in skript["turns"]] == ["MARA", "JONAS", "MARA", "JONAS", "MARA", "JONAS", "MARA"], "A und B, auch beim Rufnamen genannt, landen auf den zwei Plätzen"
+    assert skript["begegnung"]["wendung"].startswith("Kim räumt ein") and skript["gespraechsziel"].startswith("Am Ende")
+    assert skript["besetzung"]["JONAS"] == {"charakter": "spitz-mit-ironie", "titel": "Spitz mit Ironie", "name": "Kim", "geschlecht": "m",
+                                            "cloud_voice": b["JONAS"]["cloud_voice"], "cloud_rate": b["JONAS"]["cloud_rate"], "klang": b["JONAS"]["klang"]}
+    assert skript["positionen"] is None and skript["pruefung"]["fakten_belegt"] == 2
+
+    # ohne Besetzung bleibt alles beim Alten
+    gesehen.clear()
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    alt = scriptgen.make_script(kontext, "Bodensee", "kritisch", 1, s, meldungen.append, lambda *a: None)
+    assert alt.get("besetzung") is None and alt.get("begegnung") is None
+    assert "kennen sich lange" in prompts.script_prompt(BOARD, [], "kritisch", 1, 150, True, True) and "Mara und Jonas" in prompts.system(None)
+
+
+def test_abgeschriebene_tonprobe_wird_erkannt_und_neu_geschrieben(monkeypatch):
+    """Gemessene Schwäche: Das Modell schreibt Tonproben und Feldtexte ab. Die App findet das und lässt nur diese Beiträge neu schreiben."""
+    from podcreator import charaktere
+
+    s = {**config.load_settings(), "tts_engine": "dashscope"}
+    b = charaktere.besetzen(["klar-und-verbunden", "spitz-mit-ironie"], s)
+    turns = [
+        {"sprecher": "JONAS", "text": "Ganz toll, wirklich, es hat nur niemand gemerkt, dass der See dabei leer wird."},
+        {"sprecher": "MARA", "text": "Ich suche bei jedem Thema zuerst, was unausgesprochen ist und wen es betrifft."},
+        {"sprecher": "MARA", "text": "Da ist was dran, nur machen wir es uns hier zu leicht."},
+        {"sprecher": "JONAS", "text": "Wirklich toll ist daran gar nichts, und gemerkt hat es am Ende jeder."},
+    ]
+    treffer = charaktere.abgeschrieben(turns, b)
+    assert [(t["nr"], t["art"]) for t in treffer] == [(1, "tonprobe"), (2, "feld")], treffer
+    assert treffer[0]["stelle"].startswith("Ganz toll") and "unausgesprochen ist" in treffer[1]["stelle"]
+
+    kontext = [{"id": "c1", "title": "Bodensee", "kind": "text", "text": SOURCE}]
+    gesehen, meldungen = [], []
+    monkeypatch.setattr(llm, "complete", _figuren_llm(gesehen))
+    skript = scriptgen.make_script(kontext, "Bodensee", "kritisch", 1, s, meldungen.append, lambda *a: None, besetzung=b)
+    assert len(gesehen) == 3 and "[2] Kim" in gesehen[2][1] and "Ganz toll" in gesehen[2][1], "nur der betroffene Beitrag geht zurück ans Modell"
+    assert skript["turns"][1]["text"].startswith("Großartig, nur hat es am Ufer") and skript["turns"][1]["stimme"] == ""
+    assert skript["pruefung"]["abgeschrieben"] == {"gefunden": 1, "neu_geschrieben": 1}
+    assert any("Tonprobe" in m and "neu geschrieben" in m for m in meldungen), meldungen
+    assert skript["llm"]["cost_usd"] == 0.03
+
+    # eine Neufassung, die wieder abschreibt oder eine neue Zahl einführt, wird nicht übernommen; das bleibt sichtbar
+    for schlecht in ("Ganz toll, wirklich, es hat nur niemand gemerkt.", "Großartig, nur haben es 300 Leute am Ufer nicht mitbekommen, dass der See leer wird."):
+        gesehen.clear(), meldungen.clear()
+        monkeypatch.setattr(llm, "complete", _figuren_llm(gesehen, {"zeilen": [{"nr": 2, "text": schlecht}]}))
+        bleibt = scriptgen.make_script(kontext, "Bodensee", "kritisch", 1, s, meldungen.append, lambda *a: None, besetzung=b)
+        assert bleibt["turns"][1]["text"].startswith("Ganz toll, wirklich") and bleibt["pruefung"]["abgeschrieben"] == {"gefunden": 1, "neu_geschrieben": 0}
+        assert any(m.startswith("Achtung:") and "Beitrag 2" in m for m in meldungen), meldungen
+
+
+def test_charaktere_ueber_die_api_und_in_der_vertonung(monkeypatch):
+    import numpy as np
+
+    from podcreator import charaktere, library, render, tts
+
+    gesehen = []
+    monkeypatch.setattr(llm, "complete", _figuren_llm(gesehen))
+    config.save_settings({"tts_engine": "mock"})
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
+    liste = c.get("/api/charaktere").json()
+    assert len(liste["charaktere"]) == 6 and liste["charaktere"][0]["baustein"].startswith("Alex spricht die Figur")
+    assert set(liste["regler"]) == set(charaktere.REGLER) and liste["ziele"]["prüfen"] and liste["wenn_dann"]["recht"]
+    neu = c.post("/api/charaktere", json=FIGUR_EIGEN)
+    assert neu.status_code == 200 and neu.json()["id"] == "nuechtern-am-zahlenwerk"
+    assert c.post("/api/charaktere", json={**FIGUR_EIGEN, "titel": ""}).status_code == 422
+    assert c.put("/api/charaktere/nuechtern-am-zahlenwerk", json={**FIGUR_EIGEN, "rufname": "Noa"}).json()["rufname"] == "Noa"
+    assert c.put("/api/charaktere/gibtsnicht", json=FIGUR_EIGEN).status_code == 404
+    kopie = c.post("/api/charaktere/nuechtern-am-zahlenwerk/kopie").json()
+    assert kopie["id"] == "nuechtern-am-zahlenwerk-kopie" and kopie["titel"].endswith("(Kopie)")
+    assert c.delete(f"/api/charaktere/{kopie['id']}").json() == {"ok": True, "was": "geloescht"}
+    assert c.delete("/api/charaktere/klar-und-verbunden").status_code == 422
+    assert all(v["geschlecht"] in ("f", "m", "") for v in c.get("/api/voices").json()["eigene"]), "eigene Stimmen nennen ihr Geschlecht, daraus folgt die Grammatik der Figur"
+
+    basis = {"context_ids": [], "topic": "Bodensee", "format": "kritisch", "minutes": 1}
+    assert c.post("/api/generate", json={**basis, "charaktere": ["klar-und-verbunden"]}).status_code == 422
+    assert c.post("/api/generate", json={**basis, "charaktere": ["klar-und-verbunden", "klar-und-verbunden"]}).status_code == 422
+    job = c.post("/api/generate", json={**basis, "charaktere": ["nuechtern-am-zahlenwerk", "spitz-mit-ironie"], "ziel": "Kim soll am Ende einen Punkt abgeben."}).json()
+    for _ in range(200):
+        job = c.get(f"/api/jobs/{job['id']}").json()
+        if job["status"] not in ("wartet", "laeuft"):
+            break
+        time.sleep(0.1)
+    assert job["status"] == "fertig", job
+    ep = c.get(f"/api/podcasts/{job['result']['episode_id']}").json()
+    assert ep["besetzung"]["MARA"]["name"] == "Noa" and ep["besetzung"]["JONAS"]["titel"] == "Spitz mit Ironie" and ep["begegnung"]["offen"]
+    assert ep["gespraechsziel"] == "Kim soll am Ende einen Punkt abgeben." and "Kim soll am Ende einen Punkt abgeben." in gesehen[1][1]
+    md = (config.PODCAST_DIR / ep["id"] / "skript.md").read_text("utf-8")
+    assert "**Noa:**" in md and "**Kim:**" in md and "Mara" not in md and "## Begegnung" in md
+    assert c.get("/api/settings").json()["charaktere_zuletzt"] == ["nuechtern-am-zahlenwerk", "spitz-mit-ironie"]
+
+    # Vorschau für den Generator: wer mit welcher Stimme spricht und welche Grammatik daraus folgt
+    from podcreator import cloud_tts
+
+    v = c.get("/api/charaktere/besetzung", params={"a": "nuechtern-am-zahlenwerk", "b": "spitz-mit-ironie"}).json()["plaetze"]
+    assert [(p["name"], p["titel"], p["grammatik"], p["eigene_stimme"]) for p in v] == [("Noa", "Nüchtern am Zahlenwerk", "männlich", True), ("Kim", "Spitz mit Ironie", "männlich", False)]
+    assert v[0]["stimme_name"] == cloud_tts.VOICES["xunanchuan"]["label"] and v[1]["stimme"] == config.load_settings()["hosts"]["JONAS"]["cloud_voice"]
+    assert "baustein" not in v[0] and "figur" not in v[0], "die Vorschau schickt nicht den ganzen Bogen"
+    assert c.get("/api/charaktere/besetzung", params={"a": "spitz-mit-ironie", "b": "spitz-mit-ironie"}).status_code == 422
+    assert c.get("/api/charaktere/besetzung", params={"a": "spitz-mit-ironie", "b": "gibtsnicht"}).status_code == 422
+    assert [p["besetzung"] for p in c.get("/api/podcasts").json() if p["id"] == ep["id"]] == [["Noa", "Kim"]], "das Archiv nennt, wer spricht"
+
+    # Vertonung: Die Figur bringt Stimme, Tempo und Klang mit; ohne eigene Stimme spricht die Stimme des Platzes
+    gesendet = []
+
+    class Attrappe:
+        parallel, load_s = 1, 0.0
+
+        def close(self):
+            pass
+
+    def fake_synth(worker, text, speaker, instruct, language, out, ersatz=(), tempo=None):
+        gesendet.append({"stimme": speaker, "instruct": instruct})
+        audio.write_wav(out, np.full(int(24000 * 0.068 * len(text)), 0.1, dtype=np.float32), 24000)
+        return {"ok": True, "audio_s": 0.068 * len(text), "proc_s": 0.0}
+
+    monkeypatch.setattr(tts, "get_worker", lambda s: Attrappe())
+    monkeypatch.setattr(render, "synth_line", fake_synth)
+    monkeypatch.setattr(audio, "to_mp3", lambda wav, mp3, *a, **k: open(mp3, "wb").close())
+    monkeypatch.setattr(config, "save_settings", lambda changes: None)
+    cloud = {**config.load_settings(), "tts_engine": "dashscope"}
+    cloud["hosts"]["JONAS"]["cloud_voice"] = "longanlingxin"
+    ep = library.load(ep["id"])
+    ep["regie_sprache"] = "de"
+    library.store(ep)
+    ep = render.render(ep["id"], cloud, lambda m: None, lambda *a: None, lambda: False)
+    noa = [g for g, t in zip(gesendet, ep["turns"]) if t["sprecher"] == "MARA"]
+    kim = [g for g, t in zip(gesendet, ep["turns"]) if t["sprecher"] == "JONAS"]
+    assert {g["stimme"] for g in noa} == {"xunanchuan"} and all(g["instruct"].startswith("Frei gesprochen, nicht vorgelesen. Trocken und beiläufig, ohne Eile.") for g in noa)
+    assert {g["stimme"] for g in kim} == {"longanlingxin"} and all(g["instruct"].startswith("Frei gesprochen, nicht vorgelesen. Trocken und beiläufig, mit gespieltem Ernst.") for g in kim)
+    assert ep["audio"]["sprecher"] == {"MARA": "xunanchuan", "JONAS": "longanlingxin"}
+
+    # später eine andere Stimme zuweisen und neu vertonen: Es gilt die Figur, wie sie jetzt in der Bibliothek steht
+    charaktere.speichern({**charaktere.laden("nuechtern-am-zahlenwerk"), "cloud_voice": "longanhuan"}, "nuechtern-am-zahlenwerk")
+    gesendet.clear()
+    render.render(ep["id"], cloud, lambda m: None, lambda *a: None, lambda: False)
+    assert "longanhuan" in {g["stimme"] for g in gesendet}
+    # ist die Figur gelöscht, spricht die Folge mit dem, was sie sich gemerkt hat
+    charaktere.loeschen("nuechtern-am-zahlenwerk")
+    gesendet.clear()
+    ep = render.render(ep["id"], cloud, lambda m: None, lambda *a: None, lambda: False)
+    assert "xunanchuan" in {g["stimme"] for g in gesendet} and ep["besetzung"]["MARA"]["name"] == "Noa"
+    library.delete(ep["id"])
+
+
+def test_charaktere_befunde_aus_der_durchsicht():
+    """Vier Befunde aus der Durchsicht des Pull Requests: Klang des Platzes, fester lokaler Sprecher, Warnung, kaputte Eingabe."""
+    from podcreator import charaktere
+
+    s = config.load_settings()
+    s["tts_engine"] = "dashscope"
+    s["hosts"]["MARA"]["cloud_voice"], s["hosts"]["JONAS"]["cloud_voice"] = "longanlingxin", "xunanchuan"
+    # eine Figur ohne Klangvorgabe erbt nicht die Haltung von Mara oder Jonas: Die ist auf deren Rolle und Geschlecht geschrieben
+    ohne = charaktere.speichern({**FIGUR_EIGEN, "titel": "Ohne Klangvorgabe", "rufname": "Milan", "klang": ""})
+    b = charaktere.besetzen([ohne["id"], "klar-und-verbunden"], s)
+    h = charaktere.host(charaktere.merken(b["MARA"]), s["hosts"]["MARA"])
+    assert h["persona_de"] == charaktere.GRUNDTON, h["persona_de"]
+    assert "female" not in h["persona"] and "host" not in h["persona"], h["persona"]
+    mit = charaktere.host(charaktere.merken(b["JONAS"]), s["hosts"]["JONAS"])
+    assert mit["persona_de"].startswith(charaktere.GRUNDTON) and len(mit["persona_de"]) > len(charaktere.GRUNDTON) and "male" not in mit["persona"]
+    # lokales Modell mit festen Sprechern: Es spricht der Sprecher des Platzes, also richtet sich die Grammatik nach ihm,
+    # und eine zugewiesene Cloud-Stimme gilt als gerade nicht bereit
+    fest = {**s, "tts_engine": "mlx_custom"}
+    z = charaktere.besetzen([ohne["id"], "klar-und-verbunden"], fest)
+    assert ohne["cloud_voice"] == "xunanchuan" and (z["MARA"]["spricht"], z["MARA"]["geschlecht"]) == ("lokal:serena", "f"), z["MARA"]["spricht"]
+    assert z["MARA"]["eigene_stimme"] is False and z["MARA"]["stimme_fehlt"] is True
+    assert (z["JONAS"]["spricht"], z["JONAS"]["geschlecht"], z["JONAS"]["stimme_fehlt"]) == ("lokal:ryan", "m", False)
+    assert "Grammatik: weiblich." in z["MARA"]["baustein"]
+    assert charaktere.stimme_name("lokal:serena").startswith("Serena, lokale Stimme")
+    # ein Rufname wie „B“ verschiebt die festen Kürzel A und B nicht
+    quer = {"MARA": {"name": "B"}, "JONAS": {"name": "Kim"}}
+    assert scriptgen._sprechernamen(quer) == {"B": "JONAS", "KIM": "JONAS", "A": "MARA", "FIGUR A": "MARA", "FIGUR B": "JONAS"}
+    # eine Neufassung darf auch keine Zahl einführen, die als Wort dasteht
+    assert scriptgen._zahlen("Drei von vier, also 75 Prozent, dreiundzwanzig Millionen, zweimal") == {"drei", "vier", "75", "dreiundzwanzig", "millionen", "zweimal"}
+    assert scriptgen._zahlen("Kein Zweifel, das hat sie gestern Nacht gemacht, Achtung!") == set()
+    assert not scriptgen._zahlen("Es waren fünf.") <= scriptgen._zahlen("Es waren drei.")
+    # in der Cloud bleibt es, wie es war
+    assert (b["MARA"]["spricht"], b["MARA"]["geschlecht"], b["MARA"]["eigene_stimme"], b["MARA"]["stimme_fehlt"]) == ("xunanchuan", "m", True, False)
+    # eine Zahl oder ein Objekt, wo eine Liste stehen soll, ist kein Serverfehler
+    assert charaktere._liste(5, 6, 100) == [] and charaktere._liste({"a": 1}, 6, 100) == [] and charaktere._liste("eins\nzwei", 6, 100) == ["eins", "zwei"]
+    assert charaktere.pruefen({**FIGUR_EIGEN, "tonproben": 7, "sagt_nie": True})["tonproben"] == []
+    charaktere.loeschen(ohne["id"])
