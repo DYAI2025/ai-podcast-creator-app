@@ -1402,3 +1402,42 @@ def test_charaktere_ueber_die_api_und_in_der_vertonung(monkeypatch):
     ep = render.render(ep["id"], cloud, lambda m: None, lambda *a: None, lambda: False)
     assert "xunanchuan" in {g["stimme"] for g in gesendet} and ep["besetzung"]["MARA"]["name"] == "Noa"
     library.delete(ep["id"])
+
+
+def test_charaktere_befunde_aus_der_durchsicht():
+    """Vier Befunde aus der Durchsicht des Pull Requests: Klang des Platzes, fester lokaler Sprecher, Warnung, kaputte Eingabe."""
+    from podcreator import charaktere
+
+    s = config.load_settings()
+    s["tts_engine"] = "dashscope"
+    s["hosts"]["MARA"]["cloud_voice"], s["hosts"]["JONAS"]["cloud_voice"] = "longanlingxin", "xunanchuan"
+    # eine Figur ohne Klangvorgabe erbt nicht die Haltung von Mara oder Jonas: Die ist auf deren Rolle und Geschlecht geschrieben
+    ohne = charaktere.speichern({**FIGUR_EIGEN, "titel": "Ohne Klangvorgabe", "rufname": "Milan", "klang": ""})
+    b = charaktere.besetzen([ohne["id"], "klar-und-verbunden"], s)
+    h = charaktere.host(charaktere.merken(b["MARA"]), s["hosts"]["MARA"])
+    assert h["persona_de"] == charaktere.GRUNDTON, h["persona_de"]
+    assert "female" not in h["persona"] and "host" not in h["persona"], h["persona"]
+    mit = charaktere.host(charaktere.merken(b["JONAS"]), s["hosts"]["JONAS"])
+    assert mit["persona_de"].startswith(charaktere.GRUNDTON) and len(mit["persona_de"]) > len(charaktere.GRUNDTON) and "male" not in mit["persona"]
+    # lokales Modell mit festen Sprechern: Es spricht der Sprecher des Platzes, also richtet sich die Grammatik nach ihm,
+    # und eine zugewiesene Cloud-Stimme gilt als gerade nicht bereit
+    fest = {**s, "tts_engine": "mlx_custom"}
+    z = charaktere.besetzen([ohne["id"], "klar-und-verbunden"], fest)
+    assert ohne["cloud_voice"] == "xunanchuan" and (z["MARA"]["spricht"], z["MARA"]["geschlecht"]) == ("lokal:serena", "f"), z["MARA"]["spricht"]
+    assert z["MARA"]["eigene_stimme"] is False and z["MARA"]["stimme_fehlt"] is True
+    assert (z["JONAS"]["spricht"], z["JONAS"]["geschlecht"], z["JONAS"]["stimme_fehlt"]) == ("lokal:ryan", "m", False)
+    assert "Grammatik: weiblich." in z["MARA"]["baustein"]
+    assert charaktere.stimme_name("lokal:serena").startswith("Serena, lokale Stimme")
+    # ein Rufname wie „B“ verschiebt die festen Kürzel A und B nicht
+    quer = {"MARA": {"name": "B"}, "JONAS": {"name": "Kim"}}
+    assert scriptgen._sprechernamen(quer) == {"B": "JONAS", "KIM": "JONAS", "A": "MARA", "FIGUR A": "MARA", "FIGUR B": "JONAS"}
+    # eine Neufassung darf auch keine Zahl einführen, die als Wort dasteht
+    assert scriptgen._zahlen("Drei von vier, also 75 Prozent, dreiundzwanzig Millionen, zweimal") == {"drei", "vier", "75", "dreiundzwanzig", "millionen", "zweimal"}
+    assert scriptgen._zahlen("Kein Zweifel, das hat sie gestern Nacht gemacht, Achtung!") == set()
+    assert not scriptgen._zahlen("Es waren fünf.") <= scriptgen._zahlen("Es waren drei.")
+    # in der Cloud bleibt es, wie es war
+    assert (b["MARA"]["spricht"], b["MARA"]["geschlecht"], b["MARA"]["eigene_stimme"], b["MARA"]["stimme_fehlt"]) == ("xunanchuan", "m", True, False)
+    # eine Zahl oder ein Objekt, wo eine Liste stehen soll, ist kein Serverfehler
+    assert charaktere._liste(5, 6, 100) == [] and charaktere._liste({"a": 1}, 6, 100) == [] and charaktere._liste("eins\nzwei", 6, 100) == ["eins", "zwei"]
+    assert charaktere.pruefen({**FIGUR_EIGEN, "tonproben": 7, "sagt_nie": True})["tonproben"] == []
+    charaktere.loeschen(ohne["id"])

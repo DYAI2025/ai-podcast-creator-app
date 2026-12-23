@@ -39,6 +39,7 @@ GRAMMATIK = {
 TEXTFELDER = ("wesen", "antrieb", "vermeidet", "innere_spannung", "blick", "satzbau", "wortwahl", "klang")
 # Vor dem Klang der Figur, bei jeder Zeile: Ohne diesen Satz liest die Stimme eher vor, als dass sie spricht.
 GRUNDTON = "Frei gesprochen, nicht vorgelesen."
+GRUNDTON_EN = "Natural conversational delivery, spoken freely, not read aloud."  # das lokale Modell erwartet Englisch
 
 REGLER: dict = {
     "pruefschaerfe": {
@@ -446,6 +447,8 @@ def _text(wert, laenge: int) -> str:
 def _liste(wert, anzahl: int, laenge: int) -> list[str]:
     if isinstance(wert, str):
         wert = wert.splitlines()
+    if not isinstance(wert, (list, tuple)):  # eine Zahl oder ein Objekt, wo eine Liste stehen soll: wie leer
+        return []
     return [t for t in (_text(x, laenge) for x in (wert or []) if not isinstance(x, (dict, list))) if t][:anzahl]
 
 
@@ -586,10 +589,16 @@ def baustein(figur: dict, rufname: str, geschlecht: str) -> str:
     return "\n".join(z)
 
 
+LOKAL = "lokal:"  # so heißt in der Besetzung ein fester Sprecher des lokalen Modells, damit er keiner Cloud-Stimme gleicht
+FESTE_SPRECHER = {"serena": "f", "ryan": "m"}  # die zwei, die die App selbst einträgt
+
+
 def _geschlecht(schluessel: str) -> str:
     """Geschlecht der Stimme: "f", "m" oder "" (keine Angabe)."""
     if schluessel in ("mara", "jonas"):  # die zwei mitgelieferten lokalen Stimmen
         return "f" if schluessel == "mara" else "m"
+    if str(schluessel).startswith(LOKAL):  # fester Sprecher des lokalen Modells; unbekannte bleiben ohne Angabe
+        return FESTE_SPRECHER.get(schluessel[len(LOKAL):].lower(), "")
     v = cloud_tts.stimme(schluessel) if schluessel else None
     if v is None and str(schluessel).startswith("eigen:"):  # eigene Stimme, die nur lokal bereit ist
         from . import stimmen
@@ -628,6 +637,8 @@ def stimme_name(schluessel: str) -> str:
     """Wie die Stimme in der Oberfläche heißt."""
     if schluessel in ("mara", "jonas"):
         return f"{schluessel.capitalize()}, Vorlage auf diesem Rechner"
+    if str(schluessel).startswith(LOKAL):
+        return f"{schluessel[len(LOKAL):].capitalize()}, lokale Stimme auf diesem Rechner"
     if str(schluessel).startswith("eigen:"):
         from . import stimmen
 
@@ -664,7 +675,7 @@ def besetzen(ids: list[str], settings: dict) -> dict:
         raise CharakterError("Für ein Gespräch braucht es genau zwei Figuren.")
     if ids[0] == ids[1]:
         raise CharakterError("Dieselbe Figur kann nicht zweimal sprechen. Leg eine Kopie an und gib ihr einen eigenen Rufnamen und eine eigene Stimme.")
-    lokal = settings.get("tts_engine") == "mlx_clone"
+    engine = settings.get("tts_engine")
     out = {}
     for platz, kennung in zip(PLAETZE, ids):
         try:
@@ -676,11 +687,17 @@ def besetzen(ids: list[str], settings: dict) -> dict:
         stimme = f["cloud_voice"] if eigene else basis.get("cloud_voice", "")
         tempo = f["cloud_rate"] if eigene else basis.get("cloud_rate", 1.0)
         wunsch = f["cloud_voice"]
-        spricht = (wunsch if wunsch and _lokal(wunsch) else basis.get("local_voice", "")) if lokal else stimme  # danach richtet sich die Grammatik
+        # Wer wirklich spricht, hängt an der Sprachausgabe; danach richtet sich die Grammatik.
+        if engine == "mlx_clone":  # Vorlagenstimmen auf diesem Rechner
+            spricht = wunsch if wunsch and _lokal(wunsch) else basis.get("local_voice", "")
+        elif engine == "mlx_custom":  # lokales Modell mit festen Sprechern: Es spricht immer der Sprecher des Platzes
+            spricht = f"{LOKAL}{basis.get('speaker', '')}"
+        else:  # Cloud; auch die Testtöne richten sich nach der Cloud-Stimme, für die das Skript später vertont wird
+            spricht = stimme
         g = _geschlecht(spricht)
         out[platz] = {
             "charakter": kennung, "titel": f["titel"], "name": f["rufname"], "geschlecht": g, "cloud_voice": stimme, "cloud_rate": cloud_tts.tempo_wert(tempo),
-            "klang": f["klang"], "baustein": baustein(f, f["rufname"], g), "figur": f, "stimme_fehlt": bool(f["cloud_voice"]) and not eigene,
+            "klang": f["klang"], "baustein": baustein(f, f["rufname"], g), "figur": f, "stimme_fehlt": bool(wunsch) and spricht != wunsch,
             "spricht": spricht, "eigene_stimme": bool(wunsch) and spricht == wunsch,
         }
     a, b = (out[p]["name"] for p in PLAETZE)
@@ -708,8 +725,9 @@ def host(eintrag: dict, basis: dict) -> dict:
     if not stimme or cloud_tts.stimme(stimme) is None:  # keine eigene Stimme (mehr): die Stimme des Platzes
         stimme, tempo = basis.get("cloud_voice", ""), basis.get("cloud_rate", 1.0)
     h = {**basis, "name": eintrag.get("name") or basis.get("name", ""), "cloud_voice": stimme, "cloud_rate": cloud_tts.tempo_wert(tempo)}
-    if klang:
-        h["persona_de"] = f"{GRUNDTON} {klang}"
+    # Die Grundhaltung des Platzes ist auf Mara und Jonas geschrieben (Rolle, Geschlecht, Humor). Eine Figur erbt sie nicht.
+    h["persona_de"] = f"{GRUNDTON} {klang}".strip()
+    h["persona"] = GRUNDTON_EN
     if wunsch and _lokal(wunsch):
         h["local_voice"] = wunsch
     return h

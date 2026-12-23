@@ -160,14 +160,24 @@ def _merken(eintrag: dict) -> dict:
 
 def _sprechernamen(besetzung: dict) -> dict[str, str]:
     """Wie das Modell die zwei Figuren nennen darf: A und B (so verlangt es der Auftrag), ihre Rufnamen oder die Plätze selbst."""
-    namen = {"A": "MARA", "B": "JONAS", "FIGUR A": "MARA", "FIGUR B": "JONAS"}
-    for platz in SPEAKERS:
-        namen[str(besetzung[platz]["name"]).strip().upper()] = platz
+    namen = {str(besetzung[platz]["name"]).strip().upper(): platz for platz in SPEAKERS}
+    namen.update({"A": "MARA", "B": "JONAS", "FIGUR A": "MARA", "FIGUR B": "JONAS"})  # fest: Ein Rufname wie „B“ verschiebt sie nicht
     return namen
 
 
+_ZAHL = "zwei|drei|vier|fünf|sechs|sieben|acht|neun"
+_ZEHNER = "zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig"
+_ZAHLWORT = re.compile(
+    rf"\b(?:(?:{_ZAHL}|zehn|elf|zwölf|{_ZEHNER}|hundert|tausend|dutzend|hälfte|drittel|viertel|doppelt)"
+    rf"|(?:ein|{_ZAHL})und(?:{_ZEHNER})|(?:{_ZAHL}|drei)zehn|sechzehn|siebzehn"
+    rf"|(?:ein|{_ZAHL}|zehn|elf|zwölf|{_ZEHNER})?(?:hundert|tausend)\w*|(?:{_ZAHL})(?:mal|fach|tens)"
+    rf"|million(?:en)?|milliarden?|billion(?:en)?)\b"
+)
+
+
 def _zahlen(text: str) -> set[str]:
-    return set(re.findall(r"\d+", text))
+    """Zahlen eines Beitrags, als Ziffern und als Zahlwörter. Nur ganze Wörter: „Zweifel“ und „gemacht“ sind keine Zahl."""
+    return set(re.findall(r"\d+", text)) | set(_ZAHLWORT.findall(text.lower()))
 
 
 def abgeschriebenes_neu_schreiben(turns: list[dict], besetzung: dict, settings: dict, log: Log) -> tuple[list[dict], dict, dict]:

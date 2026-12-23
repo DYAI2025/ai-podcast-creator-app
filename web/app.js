@@ -256,8 +256,11 @@ async function ladeCharaktere() {
 async function ladeBesetzung() {
   if (S.gen.wer !== 'figuren' || S.gen.art !== 'gespraech') return;
   const [a, b] = S.gen.figuren;
-  try { S.chars.besetzung = await api(`/api/charaktere/besetzung?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`); }
-  catch (e) { S.chars.besetzung = { fehler: e.message }; }
+  let antwort;
+  try { antwort = await api(`/api/charaktere/besetzung?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`); }
+  catch (e) { antwort = { fehler: e.message }; }
+  if (S.gen.figuren[0] !== a || S.gen.figuren[1] !== b) return; // inzwischen andere Figuren gewählt: Diese Antwort ist überholt
+  S.chars.besetzung = antwort;
   const el = $('#besetzung');
   if (el) el.innerHTML = vBesetzung();
   const knopf = $('[data-act="generieren"]');
