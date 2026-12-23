@@ -118,7 +118,8 @@ def render(
         host = hosts[turn["sprecher"]]
         voice = voice_for(host, settings)
         # Tags im Text nur, wo die Stimme sie kennt (Qwen-Audio-Modelle in der Cloud) und sie zum Wortlaut passen
-        getaggt = regie.tags_pruefen(turn.get("stimme", ""), turn["text"], max_geraeusche=99) if cloud and cloud_tts.nimmt_tags(voice) else ""
+        # (welche Tags hineindürfen, entscheidet sich vorher: ruhige Auswahl beim Erzeugen, ganze Liste im Feinschnitt von Hand)
+        getaggt = regie.tags_pruefen(turn.get("stimme", ""), turn["text"], max_geraeusche=99, alle=True) if cloud and cloud_tts.nimmt_tags(voice) else ""
         stuecke = regie.tags_fortfuehren(audio.split_text(getaggt)) if getaggt else audio.split_text(turn["text"])
         for j, chunk in enumerate(stuecke):
             if not re.search(r"[^\W_]", regie.ohne_tags(chunk)):  # nur Zeichen ohne Laut (etwa "---"): die Stimme lehnt so etwas ab

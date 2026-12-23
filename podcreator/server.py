@@ -80,7 +80,10 @@ def formats():
 def voices():
     out = {sex: [(k, v["label"]) for k, v in cloud_tts.VOICES.items() if v["sex"] == sex] for sex in ("f", "m")}
     out["ohne_regie"] = [k for k, v in cloud_tts.VOICES.items() if not v.get("regie")]  # nehmen keine Sprechanweisung an
-    out["tags"] = {"steuerung": list(regie.TAGS_STEUERUNG), "geraeusch": list(regie.TAGS_GERAEUSCH)}  # Alibaba-Schema, unsere Auswahl
+    out["tags"] = {  # Alibaba-Schema: die ganze Liste zum Setzen von Hand; "automatik" ist die ruhige Auswahl, die die App selbst setzt
+        "steuerung": list(regie.TAGS_STEUERUNG_ALLE), "geraeusch": list(regie.TAGS_GERAEUSCH_ALLE),
+        "automatik": list(regie.TAGS_STEUERUNG + regie.TAGS_GERAEUSCH), "namen": regie.TAG_NAMEN,
+    }
     out["eigene"] = [{"key": e["schluessel"], "label": e["name"], "cloud": e["cloud"], "lokal": e["lokal"]} for e in stimmen.alle()]
     return out
 

@@ -166,7 +166,7 @@ def abschnitte_uebernehmen(turns: list[dict], eingaben: list[dict]) -> dict:
             if grund:
                 fehler.append(f"Abschnitt {i}: {grund}")
                 continue
-            stimme = regie.tags_pruefen(roh, t["text"], max_geraeusche=MAX_GERAEUSCHE_JE_ABSCHNITT)
+            stimme = regie.tags_pruefen(roh, t["text"], max_geraeusche=MAX_GERAEUSCHE_JE_ABSCHNITT, alle=True)
             if regie.ohne_tags(roh) != roh and stimme != roh:
                 hinweise.append(i)
         roh_regie = re.sub(r"\s+", " ", str(e.get("regie") or "")).strip()
